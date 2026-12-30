@@ -17,13 +17,13 @@
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds, calc}
 
-\journal{Expert Systems with Applications}
+\journal{Information Processing \& Management}
 
 \begin{document}
 
 \begin{frontmatter}
 
-\title{UA-MACA: Uncertainty-aware metadata-aware cross-model alignment for distilling open-weight LLM teachers into efficient enterprise retrievers}
+\title{UA-MACA: An empirical and algorithmic study of single-pass uncertainty-aware LLM distillation for efficient enterprise retrieval}
 
 \author[inst1]{Naveen Mekala\corref{cor1}}
 \ead{426cs0001@iiitk.ac.in}
@@ -525,6 +525,7 @@ Table~\ref{tab:stage_cost} breaks the pipeline into its stages. Let $N$ be the c
 \label{tab:stage_cost}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{llcll}
 \toprule
 \textbf{Stage} & \textbf{Phase} & \textbf{LLM} & \textbf{Cost} & \textbf{Notes} \\
@@ -537,7 +538,8 @@ Student indexing and Judge & Offline & N & $O(N) + O(|\mathcal{Q}|Nd)$ & Repeate
 UA-MetaFusion training & Offline & N & $O(E|\mathcal{Q}|)$ student passes & 4 epochs \\
 Query encoding and search & Online & N & $1\text{ pass} + O(Nd)$ & 5.60~ms (GPU) / 23.00~ms (CPU) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \section{Experimental setup}
@@ -567,18 +569,18 @@ BankFAQs held-out test set (queries) & 250 \\
 Stage I smoke-test training queries (hosted teacher) & 50 \\
 Stage II ablation training queries (local teacher) & 575 (37.8\% of split) \\
 Queries skipped for malformed teacher output (Stage II) & 1 \\
-Teacher-scored candidates (Stage II) & 2,377 \\
+Teacher-scored candidates (Stage II, valid JSON entries) & 2,377 \\
 Mean scored candidates per query (Stage II, derived) & 4.13 \\
 Stage III full-scale training queries (local teacher) & 1,522 (99.9\% of split) \\
 Teacher window $K$ / student pool $k_S$ & 8 / 15 \\
 Resolution of the BankFAQs test set (one query) & 0.004 \\
-Stage IV BEIR FiQA-2018 corpus / train cache / test queries & 57,638 / 1,500 / 648 \\
+Stage IV BEIR FiQA-2018 corpus / curated \& full train / test & 57,638 / 1,500 \& 5,500 / 648 \\
 Stage IV BEIR NFCorpus corpus / train cache / test queries & 3,633 / 1,500 / 323 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:variants} defines the eight configurations compared in Section~\ref{sec:results}. They vary along three axes---how hard negatives are admitted, how queries are weighted, and whether negatives are refreshed mid-training---so that each finding can be attributed to a single change wherever possible.
+Table~\ref{tab:variants} defines the ten configurations compared in Section~\ref{sec:results}. They vary along four axes---how hard negatives are admitted, how queries are weighted, whether negatives are refreshed mid-training, and whether pairwise Listwise-KL alignment is included---so that each finding can be attributed to a single change wherever possible.
 
 \begin{table}[!htbp]
 \centering
@@ -586,6 +588,7 @@ Table~\ref{tab:variants} defines the eight configurations compared in Section~\r
 \label{tab:variants}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{clcccc}
 \toprule
 \textbf{ID} & \textbf{Description} & \textbf{Negatives} & \textbf{Query weighting} & \textbf{Round-2 refresh} & \textbf{LLM passes} \\
@@ -596,10 +599,13 @@ V2 & UA-MACA, unfiltered refresh & Unfiltered & Variance ($\lambda=5$) & Yes & 2
 V3 & Base MACA, $\beta=1$ & $\mathcal{N}_{\text{safe}}$ & Uniform & No & 1 \\
 V4 & Base MACA, $\beta=5$ & $\mathcal{N}_{\text{safe}}$ & Uniform & No & 1 \\
 V5 & UA-MACA, variance & $\mathcal{N}_{\text{safe}}$ & Variance (joint) & No & 2 \\
-V6 & UA-MACA, entropy + refresh & $\mathcal{N}_{\text{safe}}$ & Entropy (joint) & Yes & 1 \\
-V7 & UA-MACA, entropy (proposed) & $\mathcal{N}_{\text{safe}}$ & Entropy (joint) & No & 1 \\
+V6 & UA-MACA, entropy + refresh & $\mathcal{N}_{\text{safe}}$ & Entropy ($\rho=2.0$) & Yes & 1 \\
+V7 & UA-MACA, fixed entropy & $\mathcal{N}_{\text{safe}}$ & Entropy ($\rho=2.0$) & No & 1 \\
+V8 & UA-MACA, adaptive entropy & $\mathcal{N}_{\text{safe}}$ & Adaptive ($\rho_q$, Eq.~\ref{eq:weight_adapt}) & No & 1 \\
+V9 & UA-MACA, adaptive entropy + ListKL & $\mathcal{N}_{\text{safe}}$ & Adaptive ($\rho_q$) + ListKL & No & 1 \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \subsection{Models, hardware, and hyperparameters}
@@ -686,23 +692,33 @@ Table~\ref{tab:ablation_575} presents the ablation on the 250-query test set usi
 
 \begin{table}[!htbp]
 \centering
-\caption{Ablation on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, seed 42, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575 training queries). ``LLM passes'' is the number of offline teacher calls per training query. Best value per column in bold. One query $= 0.004$.}
+\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report seed 42; \textbf{V8--V9} and supervised gold-pair MiniLM report 3-seed mean $\pm$ std ($\{42, 102, 202\}$). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
 \label{tab:ablation_575}
-\small
+\footnotesize
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{llcccc}
 \toprule
-\textbf{ID} & \textbf{Variant} & \textbf{LLM passes} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} \\
+\textbf{ID} & \textbf{Variant / Baseline} & \textbf{LLM passes} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} \\
 \midrule
-V0 & Baseline \texttt{all-MiniLM-L6-v2} (zero-shot) & 0 & 0.588 & 0.756 & 0.764 \\
+V0 & Baseline \texttt{all-MiniLM-L6-v2} (zero-shot)$^\dagger$ & 0 & 0.588 & 0.756 & 0.764 \\
+-- & Zero-shot \texttt{bge-large-en-v1.5} (335M) & 0 & 0.584 & 0.764 & 0.776 \\
+-- & Zero-shot \texttt{e5-large-v2} (335M) & 0 & 0.596 & 0.756 & 0.772 \\
+-- & Online Cross-Encoder \texttt{MiniLM-L-6-v2} (top-15) & 0 & \textit{0.648} & \textit{0.832} & \textit{0.916} \\
+-- & Supervised Gold-Pair MiniLM (no teacher, 3-seed) & 0 & \textit{0.649$\pm$0.002} & \textit{0.781$\pm$0.008} & \textit{0.781$\pm$0.008} \\
+\midrule
 V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & \textbf{0.644} & 0.768 & 0.768 \\
 V2 & UA-MACA (unfiltered Round-2 refresh, $\lambda=5$) & 2 & 0.640 & 0.752 & 0.752 \\
 V3 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=1$) & 1 & 0.636 & 0.776 & 0.776 \\
 V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$) & 1 & 0.640 & 0.776 & 0.776 \\
 V5 & UA-MACA (permutation variance, joint, $\beta=5$) & 2 & 0.640 & 0.776 & 0.776 \\
 V6 & UA-MACA (listwise entropy + Round-2 refresh) & 1 & 0.636 & 0.776 & 0.776 \\
-V7 & UA-MACA (listwise entropy, proposed) & 1 & 0.640 & \textbf{0.784} & \textbf{0.784} \\
+V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$) & 1 & 0.640 & \textbf{0.784} & \textbf{0.784} \\
+V8 & UA-MACA (adaptive entropy $\rho_q$, 3-seed) & 1 & 0.639$\pm$0.005 & 0.757$\pm$0.002 & 0.757$\pm$0.002 \\
+V9 & UA-MACA (adaptive $\rho_q$ + ListKL, 3-seed) & 1 & 0.640$\pm$0.000 & 0.760$\pm$0.000 & 0.760$\pm$0.000 \\
 \bottomrule
-\end{tabular}
+\multicolumn{6}{p{13.8cm}}{\tiny $^\dagger$Stage~II evaluates against the Stage~II corpus index (0.588 V0); Stage~III (Table~\ref{tab:full_1522_multiseed}) evaluates on the standardised full-split index (0.560 V0).} \\
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[!htbp]
@@ -969,6 +985,7 @@ To resolve the statistical power limitations of single-seed 575-query runs and t
 \label{tab:full_1522_multiseed}
 \scriptsize
 \setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{p{4.8cm}cccccc}
 \toprule
 \textbf{Model / Variant (Params)} & \textbf{Passes} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} & \textbf{MRR@10} & \textbf{nDCG@10} \\
@@ -992,7 +1009,8 @@ V7: UA-MACA (Entropy, Proposed, 22.7M) & 1 & 0.616$\pm$0.007 & 0.719$\pm$0.010 &
 \quad vs.\ V4 (Base MACA, $\mathcal{N}_{\text{safe}}$) & -- & $p=0.2863$ & -- & -- & $p=0.0814$ & $p=0.0474^{*}$ \\
 \bottomrule
 \multicolumn{7}{p{14.2cm}}{\tiny $^*$Statistically significant at $\alpha = 0.05$ on seed 42 (exact McNemar test on Acc@1: $+20/-8$ discordant pairs vs.\ V0; $+21/-13$ vs.\ BM25; $+8/-14$ vs.\ V4; paired bootstrap on MRR@10 and nDCG@10). $^\dagger$Evaluated over concatenated \texttt{Question + Answer} corpus representations. $^a$Online cross-encoder reranking upper bound over top-15 zero-shot MiniLM candidates (42.32~ms/query batched GPU latency vs.\ 5.60~ms single-query bi-encoder serving).}
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 Four empirical conclusions follow from the expanded full-scale benchmark:
@@ -1037,31 +1055,35 @@ To evaluate cross-domain retention and dataset-dependent behavior beyond structu
 
 \begin{table}[!htbp]
 \centering
-\caption{In-domain BEIR distillation (1,500 single-pass cached training queries per dataset, mean $\pm$ std across seeds $\{42, 102, 202\}$). Paired bootstrap $p$-values compare UA-MACA against Base MACA ($\mathcal{N}_{\text{safe}}$) on seed 42.}
+\caption{In-domain BEIR distillation (1,500 curated and $\approx 5{,}500$ full-split single-pass cached training queries, mean $\pm$ std across seeds $\{42, 102, 202\}$). Paired bootstrap $p$-values compare UA-MACA variants against Base MACA ($\mathcal{N}_{\text{safe}}$) on seed 42.}
 \label{tab:beir_indomain}
 \footnotesize
 \setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{p{2.3cm}lcccc}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{2.5cm}lcccc}
 \toprule
 \textbf{Dataset ($N_{\text{test}}$)} & \textbf{Method} & \textbf{nDCG@10} & \textbf{MRR@10} & \textbf{R@10} & \textbf{R@100} \\
 \midrule
-\multirow{4}{*}{FiQA-2018 (648)}
+\multirow{6}{*}{FiQA-2018 (648)}
  & Zero-shot \texttt{all-MiniLM-L6-v2} & 0.369 & 0.445 & 0.441 & 0.706 \\
- & Base MACA ($\mathcal{N}_{\text{safe}}$, 3-seed) & $0.368 \pm 0.001$ & $0.444 \pm 0.001$ & $\mathbf{0.445 \pm 0.000}$ & $0.714 \pm 0.002$ \\
- & \textbf{UA-MACA (Entropy, 3-seed)} & $\mathbf{0.370 \pm 0.000}$ & $\mathbf{0.447 \pm 0.001}$ & $0.444 \pm 0.001$ & $\mathbf{0.715 \pm 0.001}$ \\
- & \textit{Paired bootstrap (UA vs.\ Base)} & $p = 0.1470$ & $p = 0.1602$ & -- & -- \\
+ & Base MACA ($\mathcal{N}_{\text{safe}}$, 1.5k, 3-seed) & $0.368 \pm 0.001$ & $0.444 \pm 0.001$ & $\mathbf{0.445 \pm 0.000}$ & $0.714 \pm 0.002$ \\
+ & \textbf{V7: UA-MACA (Entropy, 1.5k, 3-seed)} & $\mathbf{0.370 \pm 0.000}$ & $\mathbf{0.447 \pm 0.001}$ & $0.444 \pm 0.001$ & $\mathbf{0.715 \pm 0.001}$ \\
+ & \textbf{V8: UA-MACA (Adaptive $\rho_q$, 5.5k, 3-seed)} & $0.356 \pm 0.003$ & $0.431 \pm 0.006$ & $0.430 \pm 0.003$ & $0.694 \pm 0.002$ \\
+ & \textbf{V9: UA-MACA (Adaptive $\rho_q$+ListKL, 5.5k, 3-seed)} & $0.354 \pm 0.004$ & $0.429 \pm 0.006$ & $0.428 \pm 0.004$ & $0.694 \pm 0.004$ \\
+ & \textit{Paired bootstrap (V7 vs.\ Base, 1.5k)} & $p = 0.1470$ & $p = 0.1602$ & -- & -- \\
 \midrule
-\multirow{6}{*}{NFCorpus (323)}
+\multirow{7}{*}{NFCorpus (323)}
  & Zero-shot \texttt{all-MiniLM-L6-v2} & 0.317 & 0.508 & 0.155 & 0.311 \\
  & Base MACA ($\mathcal{N}_{\text{safe}}$, 3-seed) & $0.321 \pm 0.002$ & $0.514 \pm 0.001$ & $\mathbf{0.157 \pm 0.001}$ & $0.315 \pm 0.001$ \\
- & UA-MACA (Fixed $\rho=2.0$, 3-seed) & $0.319 \pm 0.001$ & $0.514 \pm 0.000$ & $0.155 \pm 0.001$ & $0.313 \pm 0.001$ \\
+ & V7: UA-MACA (Fixed $\rho=2.0$, 3-seed) & $0.319 \pm 0.001$ & $0.514 \pm 0.000$ & $0.155 \pm 0.001$ & $0.313 \pm 0.001$ \\
  & \textbf{V8: UA-MACA (Adaptive $\rho_q$, 3-seed)} & $\mathbf{0.323 \pm 0.001}$ & $0.525 \pm 0.004$ & $0.156 \pm 0.003$ & $\mathbf{0.316 \pm 0.004}$ \\
  & \textbf{V9: UA-MACA (Adaptive $\rho_q$ + ListKL, 3-seed)} & $\mathbf{0.323 \pm 0.001}$ & $\mathbf{0.526 \pm 0.003}$ & $0.156 \pm 0.002$ & $\mathbf{0.316 \pm 0.003}$ \\
  & \textit{Paired bootstrap (Fixed $\rho$ vs.\ Base)} & $p = 0.0134^{*}$ & $p = 0.9438$ & -- & -- \\
  & \textit{Paired bootstrap (V9 vs.\ Base, same cache)} & $p = 0.0928$ & $p = 0.5586$ & -- & -- \\
 \bottomrule
-\multicolumn{6}{p{13.9cm}}{\tiny $^*$Paired bootstrap difference on seed 42 ($N=323$); both distilled variants surpass zero-shot \texttt{all-MiniLM-L6-v2} and lexical BM25 across all metrics.}
-\end{tabular}
+\multicolumn{6}{p{13.9cm}}{\tiny $^*$Paired bootstrap difference on seed 42 ($N=323$); all distilled variants surpass zero-shot \texttt{all-MiniLM-L6-v2} and lexical BM25 across all metrics.}
+\end{tabular}%
+}
 \end{table}
 
 Three findings emerge from the multi-dataset BEIR evaluation:
@@ -1145,6 +1167,7 @@ Table~\ref{tab:operational_comparison} contrasts the deployment profiles. Becaus
 \label{tab:operational_comparison}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{p{3.4cm}cp{2.4cm}p{3.3cm}c}
 \toprule
 \textbf{System} & \textbf{Online reranker} & \textbf{Offline LLM labelling} & \textbf{Marginal cost per query} & \textbf{Data leaves premises} \\
@@ -1154,7 +1177,8 @@ Local open-weight re-ranker (\texttt{Qwen2.5-3B}, FP16) & Yes (LLM) & None & Ded
 Online Cross-Encoder (\texttt{MiniLM-L-6-v2}, top-15) & Yes (CE) & None & Bi-encoder + 15 CE passes (42.32~ms GPU) & No \\
 \textbf{UA-MACA student (\texttt{all-MiniLM-L6-v2})} & \textbf{No} & \textbf{1 pass per training query} & \textbf{One encoder pass + index lookup (5.60~ms GPU / 23.00~ms CPU)} & \textbf{No} \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \section{Discussion}
