@@ -1,0 +1,7 @@
+model,seed,acc@1,acc@3,acc@5,latency_ms_per_query
+direct_bge_large,-,0.584,0.764,0.776,7.93968364400007
+direct_e5_large,-,0.596,0.756,0.772,7.047384251999574
+online_cross_encoder_top15,-,0.648,0.832,0.916,37.63969290000023
+no_teacher_minilm,42,0.648,0.788,0.788,0.5019540639996194
+no_teacher_minilm,102,0.648,0.772,0.772,0.5132475919999706
+no_teacher_minilm,202,0.652,0.784,0.784,0.5400873839998894

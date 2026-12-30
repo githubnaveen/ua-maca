@@ -1,0 +1,13 @@
+dataset,variant,seed,nDCG@10,MRR@10,R@10,R@100
+fiqa,V8_adaptive_entropy,42,0.35353,0.43054,0.42674,0.6925
+fiqa,V8_adaptive_entropy,102,0.35974,0.43632,0.43276,0.69627
+fiqa,V8_adaptive_entropy,202,0.35392,0.42478,0.42981,0.69383
+fiqa,V9_adaptive_entropy_listkl,42,0.35187,0.42833,0.42541,0.69373
+fiqa,V9_adaptive_entropy_listkl,102,0.35901,0.43504,0.43237,0.69857
+fiqa,V9_adaptive_entropy_listkl,202,0.35209,0.42287,0.42719,0.69023
+nfcorpus,V8_adaptive_entropy,42,0.32499,0.52606,0.15747,0.31643
+nfcorpus,V8_adaptive_entropy,102,0.32214,0.52878,0.15255,0.31159
+nfcorpus,V8_adaptive_entropy,202,0.32303,0.52086,0.15866,0.32045
+nfcorpus,V9_adaptive_entropy_listkl,42,0.32352,0.52597,0.15606,0.31561
+nfcorpus,V9_adaptive_entropy_listkl,102,0.32236,0.52901,0.15407,0.31304
+nfcorpus,V9_adaptive_entropy_listkl,202,0.32274,0.52276,0.1577,0.31868

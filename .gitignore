@@ -1,0 +1,69 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter / Colab execution artifacts (keep clean notebooks in notebooks/)
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/*
+colab_logs/
+wandb/
+
+# Heavy ML artifacts, teacher caches & datasets (store on Google Drive)
+checkpoints/
+models/
+caches/
+teacher_cache/
+faiss_indices/
+data/raw/
+data/processed/
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+*.gguf
+*.faiss
+*.jsonl
+*.parquet
+*.tar
+*.tar.gz
+*.zip
+
+# Keep small tracked metrics/summaries inside results/
+!results/metrics/*.csv
+!results/metrics/*.json
+!results/tables/*.tex
+
+# LaTeX build outputs (compile in Overleaf/Antigravity, do not commit)
+paper/*.aux
+paper/*.bbl
+paper/*.bcf
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.run.xml
+paper/*.synctex.gz
+paper/*.toc
+paper/*.lof
+paper/*.lot
+paper/_minted*/
+
+# OS & editor files (Windows PC + Antigravity)
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

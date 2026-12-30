@@ -1,0 +1,26 @@
+# Full-split scaling configuration (BankFAQs 1,523 queries + baselines)
+
+dataset:
+  name: bankfaqs
+  csv_path: /content/drive/MyDrive/ua-maca-artifacts/data/BankFAQs.csv
+  num_queries: 1523
+  eval_queries: 250
+
+candidates:
+  encoder: BAAI/bge-large-en-v1.5
+  top_k: 8
+  k_rrf: 60
+  answer_chars: 200
+
+teacher:
+  model: Qwen/Qwen2.5-3B-Instruct
+  dtype: float16
+  max_new_tokens: 512
+  two_pass_perm: false
+  checkpoint_every: 25
+  cache_path: /content/drive/MyDrive/ua-maca-artifacts/teacher_cache/teacher_cache_full_1523.json
+
+student:
+  model: sentence-transformers/all-MiniLM-L6-v2
+  checkpoints_dir: /content/drive/MyDrive/ua-maca-artifacts/checkpoints/
+  faiss_dir: /content/drive/MyDrive/ua-maca-artifacts/faiss_indices/

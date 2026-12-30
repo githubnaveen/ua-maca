@@ -1,0 +1,14 @@
+# Multi-seed evaluation and statistical testing settings
+
+seeds: [42, 43, 44, 45, 46]
+k_S: 15
+
+evaluation:
+  ks: [1, 3, 5]
+  batch_size: 64
+  max_length: 256
+  wilson_ci_alpha: 0.05
+  mcnemar_exact: true
+  bootstrap_samples: 10000
+  metrics_out_dir: results/metrics/
+  tables_out_dir: results/tables/
