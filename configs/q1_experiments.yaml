@@ -1,0 +1,48 @@
+# Q1 journal extension experiments:
+# 1) Missing BankFAQs reference baselines (Section 6.5)
+# 2) Novelty: Cardinality-adaptive entropy (rho_q = rho_0 / max(1, |P_q|)) + Listwise KL
+# 3) Bigger dataset scale: Full FiQA-2018 (~5,500 train queries) & NFCorpus multi-relevant fix
+
+seeds: [42, 102, 202]
+
+bankfaqs_baselines:
+  direct_bge_large: BAAI/bge-large-en-v1.5
+  direct_e5_large: intfloat/e5-large-v2
+  cross_encoder: cross-encoder/ms-marco-MiniLM-L-6-v2
+  larger_student: sentence-transformers/all-mpnet-base-v2
+
+novel_variants:
+  V8_adaptive_entropy:
+    description: "UA-MACA (cardinality-adaptive rho_q = rho_0 / max(1, |P_q|))"
+    use_uncertainty: true
+    uncertainty_mode: adaptive_entropy
+    use_iterative: false
+    use_listwise_kl: false
+    beta: 5.0
+    tau_ent: 0.15
+    rho: 2.0
+  V9_adaptive_entropy_listkl:
+    description: "UA-MACA (adaptive entropy + Listwise KL)"
+    use_uncertainty: true
+    uncertainty_mode: adaptive_entropy
+    use_iterative: false
+    use_listwise_kl: true
+    kl_weight: 0.5
+    kl_temp: 0.15
+    beta: 5.0
+    tau_ent: 0.15
+    rho: 2.0
+
+beir_scale:
+  fiqa_full:
+    dataset: fiqa
+    max_train_queries: 5500
+    cache_path: /content/drive/MyDrive/ua-maca-artifacts/teacher_cache/fiqa_full_cache.json
+  nfcorpus:
+    dataset: nfcorpus
+    max_train_queries: 1500
+    cache_path: /content/drive/MyDrive/ua-maca-artifacts/teacher_cache/nfcorpus_cache.json
+
+output:
+  metrics_dir: results/metrics/
+  tables_dir: results/tables/

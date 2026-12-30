@@ -114,3 +114,93 @@ def evaluate_dense_model(
     summary["latency_ms_per_query"] = elapsed_ms / max(len(queries), 1)
     summary["hits"] = hits
     return summary
+
+
+def hierarchical_bootstrap_ci(
+    hits_by_seed: Sequence[Sequence[int]],
+    n_samples: int = 10000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> Tuple[float, float, float]:
+    """Two-stage hierarchical bootstrap over seeds and queries."""
+    mat = np.asarray(hits_by_seed, dtype=np.float64)
+    n_seeds, n_queries = mat.shape
+    if n_seeds == 0 or n_queries == 0:
+        return 0.0, 0.0, 0.0
+    rng = np.random.default_rng(seed)
+    boot_means = np.empty(n_samples, dtype=np.float64)
+    for b in range(n_samples):
+        s_idx = rng.integers(0, n_seeds, size=n_seeds)
+        q_idx = rng.integers(0, n_queries, size=n_queries)
+        boot_means[b] = mat[np.ix_(s_idx, q_idx)].mean()
+    lo = float(np.percentile(boot_means, 100.0 * (alpha / 2.0)))
+    hi = float(np.percentile(boot_means, 100.0 * (1.0 - alpha / 2.0)))
+    return float(mat.mean()), lo, hi
+
+
+def evaluate_cross_encoder_reranker(
+    first_stage_model: str,
+    cross_encoder_model: str,
+    eval_df,
+    corpus_texts: List[str],
+    corpus_ids: List[str],
+    top_k_rerank: int = 15,
+    ks: Tuple[int, ...] = (1, 3, 5),
+    batch_size: int = 64,
+    max_length: int = 256,
+    device: Optional[torch.device] = None,
+) -> Dict:
+    """Evaluate an online cross-encoder reranker over top_k_rerank dense candidates."""
+    from sentence_transformers import CrossEncoder
+
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    tok = AutoTokenizer.from_pretrained(first_stage_model)
+    mdl = AutoModel.from_pretrained(first_stage_model).to(device)
+    mdl.eval()
+
+    def encode_batch(texts: List[str]) -> np.ndarray:
+        embs = []
+        with torch.no_grad():
+            for i in range(0, len(texts), batch_size):
+                enc = tok(
+                    texts[i : i + batch_size],
+                    padding=True,
+                    truncation=True,
+                    max_length=max_length,
+                    return_tensors="pt",
+                ).to(device)
+                e = mean_pool(mdl(**enc), enc["attention_mask"])
+                embs.append(e.cpu().numpy())
+        return np.vstack(embs).astype("float32")
+
+    doc_embs = encode_batch(corpus_texts)
+    index = faiss.IndexFlatIP(doc_embs.shape[1])
+    index.add(doc_embs)
+
+    ce = CrossEncoder(cross_encoder_model, device=str(device))
+    queries = eval_df["Question"].tolist()
+
+    t0 = time.perf_counter()
+    q_embs = encode_batch(queries)
+    _, idxs = index.search(q_embs, top_k_rerank)
+
+    hits = {k: [] for k in ks}
+    for row_i, cand_idxs in enumerate(idxs):
+        q_text = queries[row_i]
+        pairs = [(q_text, corpus_texts[j]) for j in cand_idxs]
+        scores = ce.predict(pairs)
+        reranked = [
+            corpus_ids[cand_idxs[idx]]
+            for idx in np.argsort(-np.asarray(scores))
+        ]
+        true_id = eval_df.iloc[row_i]["faq_id"]
+        for k in ks:
+            hits[k].append(int(true_id in reranked[:k]))
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    summary = {f"acc@{k}": float(np.mean(hits[k])) for k in ks}
+    summary["latency_ms_per_query"] = elapsed_ms / max(len(queries), 1)
+    summary["hits"] = hits
+    return summary

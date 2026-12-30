@@ -30,6 +30,18 @@ def compute_listwise_entropy_weight(
     return float(1.0 - entropy)
 
 
+def compute_adaptive_entropy_weight(
+    teacher_list: List[Dict], tau_ent: float = 0.15, rho_0: float = 2.0
+) -> float:
+    """Cardinality-adaptive entropy weight: softens rho_q = rho_0 / max(1, |P_q|) for multi-relevant slates."""
+    raw_w = compute_listwise_entropy_weight(teacher_list, tau_ent=tau_ent)
+    n_pos = sum(
+        1 for c in teacher_list if c.get("label") in ("exact", "partial")
+    )
+    rho_q = rho_0 / max(1, n_pos)
+    return float(raw_w ** rho_q)
+
+
 def compute_perm_var_weight(
     teacher_list: List[Dict], pos_id: str, neg_id: str, lam: float = 2.0
 ) -> float:
@@ -146,6 +158,10 @@ def mine_triplets(
                 item["teacher_list"], tau_ent=tau_ent
             )
             weight = float(raw_w ** rho)
+        elif uncertainty_mode == "adaptive_entropy":
+            weight = compute_adaptive_entropy_weight(
+                item["teacher_list"], tau_ent=tau_ent, rho_0=rho
+            )
         elif uncertainty_mode == "perm_var":
             weight = compute_perm_var_weight(
                 item["teacher_list"], res["pos_id"], res["neg_id"], lam=lam
@@ -153,5 +169,19 @@ def mine_triplets(
         else:
             weight = 1.0
 
-        triplets.append({**res, "query": item["query"], "weight": weight})
+        slate_ids = [c["faq_id"] for c in item["teacher_list"] if c.get("faq_id")]
+        slate_scores = [
+            float(c.get("relevance_score", 0.0))
+            for c in item["teacher_list"]
+            if c.get("faq_id")
+        ]
+        triplets.append(
+            {
+                **res,
+                "query": item["query"],
+                "weight": weight,
+                "slate_ids": slate_ids,
+                "slate_scores": slate_scores,
+            }
+        )
     return triplets
