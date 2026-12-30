@@ -8,3 +8,4 @@ pandas>=2.1.0
 scipy>=1.11.0
 pyyaml>=6.0
 tqdm>=4.66.0
+beir>=2.0.0
