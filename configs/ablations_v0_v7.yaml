@@ -1,0 +1,73 @@
+# V0-V7 ablation definitions and verified hyperparameters
+# Extracted from notebook/maca_implementation.ipynb
+
+defaults:
+  student_model: sentence-transformers/all-MiniLM-L6-v2
+  beta: 5.0
+  tau_ent: 0.15
+  rho: 2.0
+  lam: 2.0
+  k_s: 15
+  gamma: 0.1
+  m_max: 1.0
+  scale: 20.0
+  lr: 2.0e-5
+  batch_size: 64
+  epochs: 4
+  refresh_epoch: 2
+  max_length: 256
+  seed: 42
+
+variants:
+  V0_baseline:
+    description: "Baseline all-MiniLM-L6-v2 (zero-shot)"
+    train: false
+  V1_base_maca:
+    description: "Base MACA (+MF, N_safe, beta=5)"
+    use_uncertainty: false
+    uncertainty_mode: none
+    use_iterative: false
+    beta: 5.0
+  V2_perm_var:
+    description: "UA-MACA (2-pass permutation variance)"
+    use_uncertainty: true
+    uncertainty_mode: perm_var
+    use_iterative: false
+    beta: 5.0
+    lam: 2.0
+  V3_perm_var_iter:
+    description: "UA-MACA (2-pass permutation variance + Round-2 refresh)"
+    use_uncertainty: true
+    uncertainty_mode: perm_var
+    use_iterative: true
+    beta: 5.0
+    lam: 2.0
+  V4_listwise_entropy:
+    description: "UA-MACA (single-pass listwise entropy — Ours)"
+    use_uncertainty: true
+    uncertainty_mode: entropy
+    use_iterative: false
+    beta: 5.0
+    tau_ent: 0.15
+    rho: 2.0
+  V5_entropy_iter:
+    description: "UA-MACA (listwise entropy + Round-2 refresh)"
+    use_uncertainty: true
+    uncertainty_mode: entropy
+    use_iterative: true
+    beta: 5.0
+    tau_ent: 0.15
+    rho: 2.0
+  V6_rcma_unweighted_beta1:
+    description: "Base MACA (+MF, beta=1.0)"
+    use_uncertainty: false
+    uncertainty_mode: none
+    use_iterative: false
+    beta: 1.0
+  V7_perm_var_lam1:
+    description: "UA-MACA (perm_var, lam=1.0, beta=1.0)"
+    use_uncertainty: true
+    uncertainty_mode: perm_var
+    use_iterative: true
+    beta: 1.0
+    lam: 1.0
