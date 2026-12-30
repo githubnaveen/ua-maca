@@ -1,0 +1,28 @@
+% Generated from results/metrics/q1_bankfaqs_baselines.csv, q1_novel_bankfaqs.csv, q1_beir_runs.csv
+\begin{table}[!htbp]
+\centering
+\caption{Q1 supplementary evaluation: supervised gold-pair reference, dense/cross-encoder baselines, and cardinality-adaptive entropy (\textbf{V8}, \textbf{V9}) across 3 seeds ($\{42, 102, 202\}$).}
+\label{tab:q1_adaptive_summary}
+\small
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Benchmark} & \textbf{Model / Variant} & \textbf{Primary} & \textbf{Secondary} & \textbf{Recall / @5} & \textbf{GPU ms/q} \\
+\midrule
+\multirow{5}{*}{BankFAQs (250)}
+ & Zero-shot \texttt{bge-large-en-v1.5} (335M) & 0.584 (Acc@1) & 0.764 (Acc@3) & 0.776 (Acc@5) & 7.94 \\
+ & Zero-shot \texttt{e5-large-v2} (335M) & 0.596 (Acc@1) & 0.756 (Acc@3) & 0.772 (Acc@5) & 7.05 \\
+ & Online Cross-Encoder (top-15) & 0.648 (Acc@1) & 0.832 (Acc@3) & 0.916 (Acc@5) & 37.64 \\
+ & Supervised Gold-Pair MiniLM (3-seed) & $0.649 \pm 0.002$ & $0.781 \pm 0.008$ & $0.781 \pm 0.008$ & 0.52 \\
+ & \textbf{V8: Adaptive $\rho_q$ (575q, 3-seed)} & $0.639 \pm 0.005$ & $0.757 \pm 0.002$ & $0.757 \pm 0.002$ & 0.53 \\
+ & \textbf{V9: Adaptive $\rho_q$ + ListKL (575q, 3-seed)} & $0.640 \pm 0.000$ & $0.760 \pm 0.000$ & $0.760 \pm 0.000$ & 0.55 \\
+\midrule
+\multirow{2}{*}{NFCorpus (323)}
+ & \textbf{V8: Adaptive $\rho_q$ (3-seed)} & $0.323 \pm 0.001$ (nDCG@10) & $0.525 \pm 0.004$ (MRR@10) & $0.316 \pm 0.004$ (R@100) & -- \\
+ & \textbf{V9: Adaptive $\rho_q$ + ListKL (3-seed)} & $0.323 \pm 0.001$ (nDCG@10) & $0.526 \pm 0.003$ (MRR@10) & $0.316 \pm 0.003$ (R@100) & -- \\
+\midrule
+\multirow{2}{*}{FiQA-2018 Full (648)}
+ & \textbf{V8: Adaptive $\rho_q$ ($\approx$5.5k cache, 3-seed)} & $0.356 \pm 0.003$ (nDCG@10) & $0.431 \pm 0.006$ (MRR@10) & $0.694 \pm 0.002$ (R@100) & -- \\
+ & \textbf{V9: Adaptive $\rho_q$ + ListKL ($\approx$5.5k cache, 3-seed)} & $0.354 \pm 0.004$ (nDCG@10) & $0.429 \pm 0.006$ (MRR@10) & $0.694 \pm 0.004$ (R@100) & -- \\
+\bottomrule
+\end{tabular}
+\end{table}

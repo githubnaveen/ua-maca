@@ -1,0 +1,7 @@
+variant,seed,acc@1,acc@3,acc@5,latency_ms_per_query
+V8_adaptive_entropy,42,0.636,0.756,0.756,0.580385751999529
+V8_adaptive_entropy,102,0.644,0.76,0.76,0.48971634800000174
+V8_adaptive_entropy,202,0.636,0.756,0.756,0.5080695080005171
+V9_adaptive_entropy_listkl,42,0.64,0.76,0.76,0.4955536519992165
+V9_adaptive_entropy_listkl,102,0.64,0.76,0.76,0.5627825159999702
+V9_adaptive_entropy_listkl,202,0.64,0.76,0.76,0.5978493680004249
