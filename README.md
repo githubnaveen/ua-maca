@@ -1,64 +1,69 @@
 # UA-MACA: Uncertainty-Aware Metadata-Aware Cross-Model Alignment
 
-Official implementation and reproducibility artifacts for **UA-MACA**, a single-pass, local open-weight distillation framework for dense retrieval in regulated banking and financial domains.
+Official implementation and reproducibility artifacts for **UA-MACA**, an empirical and algorithmic study of single-pass uncertainty-aware LLM distillation for efficient enterprise retrieval on a single commodity GPU (Google Colab T4, 16 GB VRAM).
 
 **Authors:** Naveen Mekala, Nenavath Srinivas Naik  
 **Affiliation:** Department of Computer Science and Engineering, Indian Institute of Information Technology, Design and Manufacturing (IIITDM), Kurnool, Andhra Pradesh, India.
 
 ---
 
-## Overview
+## Repository Structure
 
-Building upon the foundational **MACA** framework (Gudipudi et al., 2026), **UA-MACA** eliminates proprietary LLM API dependencies by distilling a local open-weight teacher (`Qwen2.5-3B-Instruct`) into a lightweight dense retriever (`all-MiniLM-L6-v2`) on a single free-tier Google Colab T4 GPU (16 GB VRAM).
-
-### Key Contributions
-1. **Zero-API Local Distillation:** Replaces commercial API teachers with local `Qwen2.5-3B-Instruct` scoring on consumer hardware.
-2. **Permutation-Variance Diagnostic:** Empirical analysis over 2,377 scored candidates reveals that 2-pass permutation variance is degenerate for small greedy teachers (**75.7% zero variance**, mean `0.00295`).
-3. **Single-Pass Listwise Entropy Weighting:** Replaces 2-pass permutation variance with normalized Shannon entropy over the teacher's listwise relevance distribution, **halving offline LLM compute** while improving top-k recall.
-4. **Teacher-Verified Negative Filtering ($\mathcal{N}_{\text{safe}}$):** Restricts hard-negative selection strictly to teacher-scored non-relevant candidates to prevent false-negative corruption.
+```text
+ua-maca/
+├── configs/
+│   ├── ablations_v0_v7.yaml      # V0–V7 hyperparameters (beta, tau_ent, rho, lambda)
+│   ├── bankfaqs_575.yaml         # 575-query Stage II T4 cache config
+│   ├── bankfaqs_full_1523.yaml   # 1,522-query Stage III full-split config
+│   ├── multiseed_eval.yaml       # Multi-seed, k_S=15, Wilson CI / McNemar / bootstrap settings
+│   └── q1_experiments.yaml       # V8/V9 adaptive entropy + ListKL, baselines, BEIR scale
+├── src/
+│   ├── candidates/               # Dual-view bge-large-en-v1.5 + RRF (k_rrf=60, K=8)
+│   ├── teacher/                  # Local Qwen2.5-3B-Instruct FP16 scorer + JSON repair
+│   ├── judge/                    # Teacher-verified N_safe filter, entropy & adaptive weights
+│   ├── train/                    # UA-MetaFusion loss (MNRL + RCMA + ListKL, batch norm)
+│   └── eval/                     # Accuracy@k, Wilson CIs, McNemar, bootstrap, latency
+├── notebooks/
+│   ├── 01_teacher_cache.ipynb         # Thin Colab entrypoint for teacher caching
+│   ├── 02_ablations_multiseed.ipynb   # V0–V7 ablations & multi-seed evaluation
+│   ├── 03_scale_baselines.ipynb       # Full-split scaling & dense/BM25 baselines
+│   └── 04_q1_experiments.ipynb        # V8/V9, no-teacher, cross-encoder, BEIR FiQA/NFCorpus
+├── outputs/
+│   └── teacher_cache.json        # Pre-scored 575-query Stage II BankFAQs cache
+├── results/
+│   ├── metrics/                  # Compact CSV summaries (BankFAQs & BEIR)
+│   └── tables/                   # Generated LaTeX table snippets
+├── paper/
+│   ├── UA-MACA.tex               # Manuscript LaTeX source
+│   └── refs.bib                  # Bibliography
+└── response_to_reviewers/        # Revision audit log
+```
 
 ---
 
-## Verified Results (BankFAQs, 575 Cached Queries, 250 Eval Queries)
+## Quick Reproduction (Google Colab T4 GPU)
 
-| Model Variant | Offline LLM Passes | Acc@1 | Acc@3 | Acc@5 |
-| :--- | :---: | :---: | :---: | :---: |
-| **Baseline MiniLM** (`all-MiniLM-L6-v2`) | 0 | 0.588 | 0.756 | 0.764 |
-| **Base MACA** (`+MF`, $\beta=5$) | 1 | **0.640** | 0.776 | 0.776 |
-| **UA-MACA (Permutation Variance)** | 2 | **0.640** | 0.776 | 0.776 |
-| **UA-MACA (Listwise Entropy — Ours)** | **1** | **0.640** | **0.784** | **0.784** |
-| **UA-MACA (Entropy + Round-2 Refresh)** | 1 | 0.636 | 0.776 | 0.776 |
-
----
-
-## Quick Reproduction
-
-### 1. Download the Dataset
-Download `BankFAQs.csv` from Kaggle:  
-https://www.kaggle.com/datasets/somanathkshirasagar/bankfaqs
-
-*(Note: The raw dataset is excluded from this repository to respect dataset licensing.)*
-
-### 2. Install Dependencies
+### 1. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Run in Google Colab (T4 GPU)
-1. Upload `notebooks/ua_maca_colab.ipynb` to Google Colab and select **Runtime -> Change runtime type -> T4 GPU**.
-2. Place `BankFAQs.csv` in your project directory.
-3. **Fast Reproduction (~3 minutes):** Use the provided `outputs/teacher_cache.json` (575 pre-scored queries) and run the training and evaluation cells directly—no LLM inference required.
-4. **Full From-Scratch Run:** Run the teacher-scoring cell to regenerate `teacher_cache.json` using `Qwen/Qwen2.5-3B-Instruct`.
+### 2. Datasets & Drive Convention
+- **BankFAQs:** Download `BankFAQs.csv` from [Kaggle](https://www.kaggle.com/datasets/somanathkshirasagar/bankfaqs) and place it at `/content/drive/MyDrive/ua-maca-artifacts/data/BankFAQs.csv` (raw dataset excluded from Git for licensing).
+- **BEIR (`FiQA-2018`, `NFCorpus`):** Automatically downloaded via `beir.util.download_and_unzip` in `notebooks/04_q1_experiments.ipynb` using `split='train'` (disjoint from `split='test'`).
+- **Heavy artifacts** (`teacher_cache/`, `checkpoints/`, `faiss_indices/`) are stored on Google Drive under `/content/drive/MyDrive/ua-maca-artifacts/`.
+
+### 3. Run Notebooks
+- **Fast Stage II Reproduction:** Use the included `outputs/teacher_cache.json` (575 pre-scored queries) with `notebooks/02_ablations_multiseed.ipynb`.
+- **Full-Scale, Baselines, V8/V9 & BEIR:** Run `notebooks/04_q1_experiments.ipynb` on Colab T4.
 
 ---
 
 ## Citation
 
-If you use this code or cached teacher outputs, please cite both this work and the foundational MACA paper:
-
 ```bibtex
 @article{mekala2027uamaca,
-  title={UA-MACA: Uncertainty-Aware Metadata-Aware Cross-Model Alignment via Single-Pass Listwise Entropy Distillation},
+  title={UA-MACA: An empirical and algorithmic study of single-pass uncertainty-aware LLM distillation for efficient enterprise retrieval},
   author={Mekala, Naveen and Naik, Nenavath Srinivas},
   journal={Manuscript under preparation},
   year={2027}
@@ -66,9 +71,7 @@ If you use this code or cached teacher outputs, please cite both this work and t
 ```
 
 **Foundational Framework:**  
-Gudipudi et al. (2026), *Metadata-Aware Cross-Model Alignment (MACA)*.
-
----
+Gudipudi et al. (2026), *Metadata-Aware Cross-Model Alignment (MACA)*, PAKDD 2026.
 
 ## License
-This project is released under the MIT License. See `LICENSE` for details.
+Released under the MIT License. See [LICENSE](LICENSE).
