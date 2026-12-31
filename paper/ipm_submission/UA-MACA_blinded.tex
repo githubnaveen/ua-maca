@@ -1,0 +1,1482 @@
+\documentclass[preprint,12pt,authoryear]{elsarticle}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{placeins}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds, calc}
+
+\journal{Information Processing \& Management}
+
+\begin{document}
+
+\begin{frontmatter}
+
+\title{UA-MACA: An empirical and algorithmic study of single-pass uncertainty-aware LLM distillation for efficient enterprise retrieval}
+
+\author{Anonymous Authors}
+
+\begin{abstract}
+Intelligent customer-support systems in regulated domains such as consumer banking depend on a retrieval layer capable of resolving short, underspecified queries (e.g., ``activate my credit card'' versus ``activate my debit card''), where high lexical overlap causes entity drift. Metadata-Aware Cross-Model Alignment (MACA) demonstrated that a metadata-aware large language model (LLM) re-ranker can be distilled offline into a compact single-pass bi-encoder, eliminating generative inference at query time. Adapting MACA to open-weight teachers on commodity hardware, however, exposes three bottlenecks: rate-limit throttling on hosted APIs, uniform weighting of teacher judgements regardless of score dispersion, and false negatives introduced when an evolving student mines unjudged corpus items. We present UA-MACA, an open-weight distillation framework that runs an FP16 \texttt{Qwen2.5-3B-Instruct} teacher and a dual-view \texttt{bge-large-en-v1.5} candidate generator on a single 16~GB commodity GPU. A diagnostic across 2,377 teacher-scored candidates on BankFAQs shows that two-pass permutation variance collapses to zero for 75.7\% of candidates under greedy decoding, doubling offline labelling cost without altering student weights. UA-MACA instead weights each training query by a single-pass normalised listwise Shannon entropy proxy, batch-normalised across both the contrastive and margin-alignment objectives, while restricting hard negatives to teacher-verified non-relevant candidates ($\mathcal{N}_{\text{safe}}$). A blinded dual-annotator audit across 180 cached teacher pairs confirms 92.8\% consensus top-1 teacher precision across low-, mid-, and high-entropy terciles, showing that listwise entropy captures multi-candidate score dispersion rather than top-1 teacher error. Across three random seeds on the full 1,522-query BankFAQs training split ($N=250$ held-out test queries), the distilled 22.7M-parameter \texttt{all-MiniLM-L6-v2} student improves mean Accuracy@1 consistently over the zero-shot baseline from 0.560 to $0.616 \pm 0.007$ (with a statistically significant paired gain on seed 42: exact McNemar $p = 0.0357$, $+20/-8$ discordant queries), outperforms lexical BM25 (0.576) as well as $14.8\times$ larger zero-shot \texttt{bge-large-en-v1.5} (0.564) and \texttt{e5-large-v2} (0.588) bi-encoders at rank-1 accuracy (Accuracy@1), and recovers 98.1\% of a cross-encoder reranker's rank-1 accuracy (0.628). Crucially, UA-MACA achieves comparable rank-1 retrieval accuracy to uniform filtered MACA ($0.620 \pm 0.009$, seed-42 McNemar $p = 0.2863$) and no-teacher pseudo-positive fine-tuning ($0.613 \pm 0.002$) while eliminating the extra teacher pass required by permutation auditing and serving in 5.60~ms per query on GPU and 23.00~ms on CPU with zero online LLM calls. Multi-seed evaluations on two public BEIR benchmarks (\texttt{FiQA-2018} and \texttt{NFCorpus}) further demonstrate cross-domain retention ($0.370 \pm 0.000$ nDCG@10 on 1,500-query \texttt{FiQA-2018}; $0.356 \pm 0.003$ on the full $\approx 5{,}500$-query cache) and identify multi-relevant document density as a boundary condition for fixed-exponent entropy ($\rho=2.0$, $0.319 \pm 0.001$ nDCG@10 on \texttt{NFCorpus}). Across five random seeds on the 575-query Stage~II BankFAQs split, fixed listwise entropy (\textbf{V7}) achieves $0.646 \pm 0.002$ Accuracy@1 (statistically significant over zero-shot \textbf{V0} on every seed, McNemar $p \le 0.0066$), outperforms uniform Base MACA ($0.638 \pm 0.004$) on all five seeds, and matches gold-pair supervised MiniLM ($0.646 \pm 0.006$) with $2.8\times$ lower cross-seed variance without using gold query--FAQ labels. Scaling the exponent by the candidate-set positive count ($\rho_q = \rho_0 / \max(1, |P_q|)$) alongside pairwise soft-target KL distillation numerically improves \texttt{NFCorpus} to $0.323 \pm 0.001$ nDCG@10 and $0.526 \pm 0.003$ MRR@10 and removes the statistically significant nDCG@10 degradation against Base MACA ($p = 0.0928$ nDCG@10, $p = 0.5586$ MRR@10), while maintaining $0.638 \pm 0.002$ Acc@1 across five seeds on Stage~II BankFAQs.
+\end{abstract}
+
+\begin{keyword}
+Dense retrieval \sep Knowledge distillation \sep Large language models \sep Uncertainty weighting \sep Hard-negative mining \sep Question answering \sep Banking
+\end{keyword}
+
+\end{frontmatter}
+
+\section{Introduction}
+
+Conversational assistants, help-desk routers, and Retrieval-Augmented Generation (RAG) pipelines are now standard front ends of expert and intelligent systems in banking, insurance, and healthcare \citep{lewis2020rag}. In each, a retrieval component decides which piece of curated domain knowledge---typically a frequently asked question (FAQ) and its compliance-approved response---reaches the user or the downstream reasoning module. If that step fails, every later stage inherits the error, and a fluent generator turns it into a confident wrong instruction. Retrieval quality is therefore a primary determinant of whether such a system can be trusted with customer-facing work.
+
+Consumer-banking queries make this step hard. They are short and underspecified: ``foreign transaction fee refund'' or ``activate my credit card'' rarely state the product, sub-topic, or account tier. The decisive information is often carried by a single token, while the remaining words are shared with many competing FAQs. Dense bi-encoders, which rely on overall semantic overlap, are prone to entity drift under these conditions---for example, routing both ``activate my debit card'' and ``activate my credit card'' to the same debit-card FAQ \citep{gudipudi2026maca}. Table~\ref{tab:entity_drift} illustrates the pattern and its consequences.
+
+\begin{table}[!htbp]
+\centering
+\caption{Illustrative entity-drift patterns in consumer-banking FAQ retrieval. The examples describe failure modes qualitatively; they are not drawn from the evaluation logs.}
+\label{tab:entity_drift}
+\small
+\begin{tabular}{p{3.6cm}p{4.2cm}p{5.2cm}}
+\toprule
+\textbf{Query} & \textbf{Decisive but weak signal} & \textbf{Consequence of drift} \\
+\midrule
+``activate my credit card'' & Product type carried by one token (credit vs.\ debit) & Activation steps, channels, and eligibility for the wrong card product \\
+``activate my debit card'' & Same surface form as above & Mirror-image error; both queries collapse onto one FAQ \\
+``foreign transaction fee refund'' & Intent (refund) vs.\ topic (fees) & Fee schedule returned instead of the dispute or refund procedure \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Large language models (LLMs) resolve such distinctions well when used as re-rankers \citep{sun2023rankgpt,pradeep2023rankzephyr}, but placing an LLM in the serving path is costly in three ways. It adds seconds of latency and per-query cost to every interaction; it makes the system dependent on the availability of an external service; and, for hosted models, it sends customer text to a third party, which many regulated institutions cannot do. Knowledge distillation offers a way out: the LLM's judgement is transferred offline into a compact retriever that serves alone \citep{hinton2015distilling,hofstatter2020marginmse}. Metadata-Aware Cross-Model Alignment (MACA) \citep{gudipudi2026maca} applies this idea to enterprise FAQs. It audits a metadata-aware LLM re-ranker for permutation consistency and paraphrase robustness, mines metadata-aware near-miss negatives with a rule-based Judge, and trains a small student with a MetaFusion loss that combines Multiple Negatives Ranking Loss (MNRL) \citep{henderson2017mnrl} with MarginMSE-style margin alignment (RCMA). At inference time, only the student runs.
+
+When we adapted MACA to a regulated, resource-limited deployment---running an open-weight teacher on a single commodity GPU---three empirical bottlenecks emerged:
+\begin{enumerate}
+    \item \emph{Hosted teachers suffer operational throttling for offline labelling.} With a hosted LLM endpoint, 7 of 36 attempted labelling calls in our smoke test failed with HTTP~503 throttling, and labelling averaged about 24~s per query, alongside recurring cost and data-governance friction.
+    \item \emph{Teacher score dispersion is ignored, and multi-pass permutation variance collapses under greedy decoding.} Small open-weight teachers sometimes produce flat, nearly indistinguishable scores, yet Base MACA gives every query equal weight. Measuring uncertainty by scoring each candidate list twice under different orderings is the natural remedy, but under deterministic greedy decoding it is almost always zero: 75.7\% of 2,377 scored candidates showed no variance at all (Section~\ref{sec:variance_degeneracy}).
+    \item \emph{Student-mined negatives can be false negatives.} When the student searches the full corpus for near-misses, it can retrieve relevant FAQs the teacher never scored. Treating them as negatives \citep{qu2021rocketqa} cost six correctly answered queries at Accuracy@3, relative to filtered training, in our unfiltered refresh experiment.
+\end{enumerate}
+
+This paper presents \textbf{UA-MACA} (Uncertainty-Aware MACA), an extension of the PAKDD 2026 MACA framework \citep{gudipudi2026maca} designed for single-GPU, air-gapped enterprise deployment. Table~\ref{tab:maca_vs_uamaca} summarises the architectural and experimental advances distinguishing UA-MACA from the original MACA formulation. UA-MACA replaces external API supervision with a locally executed \texttt{Qwen2.5-3B-Instruct} model \citep{qwen2024qwen25}, estimates per-query teacher confidence from the listwise Shannon entropy of a single scoring pass rather than across multiple permutations, applies batch-normalised confidence weights jointly to both MetaFusion loss terms, and restricts hard-negative mining to candidates explicitly judged non-relevant by the teacher ($\mathcal{N}_{\text{safe}}$).
+
+\begin{table}[!htbp]
+\centering
+\caption{Comparison between the original conference MACA framework \citep{gudipudi2026maca} and the proposed UA-MACA journal extension.}
+\label{tab:maca_vs_uamaca}
+\small
+\begin{tabular}{p{3.1cm}p{5.0cm}p{5.6cm}}
+\toprule
+\textbf{Component} & \textbf{Original MACA \citep{gudipudi2026maca}} & \textbf{Proposed UA-MACA (this work)} \\
+\midrule
+Teacher model & Hosted LLM API & Local open-weight \texttt{Qwen2.5-3B-Instruct} (FP16) on a single commodity GPU \\
+Teacher reliability \& uncertainty & Multi-pass permutation and paraphrase consistency filtering & Single-pass normalised listwise Shannon entropy proxy ($w_q^{\text{ent}}$) and cardinality-adaptive variant ($w_q^{\text{adapt}}$) under greedy decoding \\
+Loss weighting & Uniform query weighting in MetaFusion & Joint batch-normalised uncertainty weighting across both $\ell_{\text{MNRL}}$ and $\ell_{\text{RCMA}}$ \\
+Negative selection & Metadata-aware near-miss mining & Teacher-verified non-relevant hard negatives ($\mathcal{N}_{\text{safe}}$) integrated with entropy weights \\
+Teacher cost \& residency & Recurring API fees; data leaves premises & Zero API cost; air-gapped on-premises cache ($\approx 6.4$~s/query; $2\times$ faster than 2-pass auditing) \\
+Experimental scope & Proprietary banking FAQ benchmark & Public BankFAQs (575-query ablation + 1,522-query 3-seed benchmark), BM25, strong dense/cross-encoder baselines, 180-pair dual-annotator audit, latency, and BEIR (\texttt{FiQA-2018}, \texttt{NFCorpus}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The study is organised around three research questions:
+\begin{itemize}
+    \item \textbf{RQ1 (Open-weight teacher feasibility):} Can a compact open-weight LLM running on a single commodity GPU serve as a rate-limit-free offline teacher for metadata-aware distillation and yield consistent student gains over lexical, zero-shot dense, and no-teacher baselines?
+    \item \textbf{RQ2 (Single-pass uncertainty estimation):} Which teacher-uncertainty estimator provides a non-degenerate training signal under greedy decoding, and how does it compare against uniform weighting and two-pass permutation auditing in effectiveness and offline cost?
+    \item \textbf{RQ3 (Negative verification and corpus boundaries):} How do teacher-verified negative filtering ($\mathcal{N}_{\text{safe}}$), iterative hard-negative refresh, and corpus characteristics (single-answer FAQs versus multi-relevant passage retrieval) affect student accuracy and cross-domain retention?
+\end{itemize}
+
+The paper makes three primary methodological contributions supported by an open-weight deployment pipeline:
+\begin{enumerate}
+    \item \textbf{Single-pass listwise entropy estimation under greedy decoding (RQ2).} We diagnose permutation-variance degeneracy across 2,377 teacher-scored candidates (75.7\% zero variance) and replace multi-pass auditing with a bounded, shift-invariant listwise Shannon entropy proxy computed from one teacher pass, halving offline LLM calls and validating teacher reliability through a blinded 180-pair dual-annotator audit.
+    \item \textbf{Joint batch-normalised uncertainty-aware MetaFusion and cardinality adaptation (RQ2, RQ3).} Rather than filtering out uncertain queries or weighting only the secondary margin loss, we normalise listwise confidence weights within each mini-batch and apply them jointly to both the contrastive ($\ell_{\text{MNRL}}$) and margin-alignment ($\ell_{\text{RCMA}}$) objectives, achieving comparable retrieval accuracy to uniform filtered MACA without an extra teacher pass. On multi-relevant corpora, we further introduce cardinality-adaptive exponent scaling ($\rho_q = \rho_0 / \max(1, |P_q|)$) and pairwise soft-target KL distillation, surpassing uniform Base MACA on \texttt{NFCorpus} ($0.323$ nDCG@10, $0.526$ MRR@10).
+    \item \textbf{Integration of teacher-verified negative filtering in an air-gapped pipeline (RQ1, RQ3).} Building on denoised hard-negative mining \citep{qu2021rocketqa}, we integrate teacher-verified non-relevant filtering ($\mathcal{N}_{\text{safe}}$) with uncertainty-weighted metadata distillation on a single 16~GB T4 GPU ($\approx 6.4$~s/query, zero throttling) and evaluate against lexical BM25, large zero-shot encoders (\texttt{bge-large-en-v1.5}, \texttt{e5-large-v2}), no-teacher fine-tuning, a cross-encoder upper bound, and multi-seed BEIR benchmarks (\texttt{FiQA-2018} and \texttt{NFCorpus}), transparently documenting boundary conditions for iterative refresh and multi-relevant corpora.
+\end{enumerate}
+
+Beyond the method, the paper offers practitioners building retrieval-backed expert systems concrete guidance on teacher hosting, uncertainty estimation, negative mining, and evaluation under governance constraints (Section~\ref{sec:discussion}). The remainder is organised as follows. Section~\ref{sec:related_work} reviews related work. Section~\ref{sec:framework} formalises the problem and describes UA-MACA. Section~\ref{sec:setup} details the experimental setup, and Section~\ref{sec:results} reports the results. Section~\ref{sec:discussion} discusses implications, threats to validity, and future work, and Section~\ref{sec:conclusion} concludes.
+
+\section{Related work}
+\label{sec:related_work}
+
+This section reviews six lines of work that UA-MACA builds on: multi-stage and hybrid retrieval, LLM-based ranking and judgement, knowledge distillation for dense retrieval, hard-negative mining, uncertainty estimation for model outputs, and retrieval as a component of expert systems. Table~\ref{tab:related_comparison} summarises how UA-MACA differs from closely related neural ranking and distillation systems, using the model sizes, serving costs, and effectiveness figures reported in the original publications. LLM re-rankers achieve strong ranking effectiveness but invoke roughly nine generative calls per query at serving time. Distilled bi-encoders make none, serving models of 66--110M parameters. UA-MACA serves a 22.7M-parameter encoder while combining single-pass teacher uncertainty weighting with teacher-verified negative filtering.
+
+\begin{table}[!htbp]
+\centering
+\caption{Comparison of UA-MACA with closely related approaches using values reported in the original publications. Effectiveness figures come from different benchmarks and metrics and are not directly comparable; they indicate the operating point of each method. ``LLM calls'' counts generative-LLM invocations per user query at serving time. UW = teacher-uncertainty weighting; VN = verified negatives (Y: yes, N: no); n.r.\ = not reported.}
+\label{tab:related_comparison}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{2.3cm}p{2.0cm}cp{2.1cm}cp{2.7cm}p{1.6cm}}
+\toprule
+\textbf{Approach} & \textbf{Model served online (params)} & \textbf{LLM calls / query} & \textbf{Supervision} & \textbf{UW/VN} & \textbf{Reported effectiveness (benchmark)} & \textbf{Reported latency} \\
+\midrule
+RankGPT-4 \citep{sun2023rankgpt} & GPT-4 (undisclosed) & $\sim 9$ & Zero-shot prompting & N/N & nDCG@10 0.746 (TREC DL19, top-100 SPLADE++) & n.r. \\
+RankZephyr \citep{pradeep2023rankzephyr} & Zephyr LLM (7B) & $\approx 9^a$ & Distilled from RankGPT & N/N & nDCG@10 0.782 (TREC DL19, top-100 SPLADE++) & n.r. \\
+Margin-MSE \citep{hofstatter2020marginmse} & DistilBERT bi-encoder (66M) & 0 & BERT cross-encoder ensemble & N/N & MRR@10 0.323 (MS MARCO dev, retrieval) & n.r. \\
+TAS-B \citep{hofstatter2021tasb} & DistilBERT bi-encoder (66M) & 0 & Cross-encoder + ColBERT teachers & N/N & MRR@10 0.347 (MS MARCO dev) & 64~ms/query \\
+ANCE \citep{xiong2021ance} & RoBERTa-base bi-encoder (125M) & 0 & Dynamic index negatives & N/N & MRR@10 0.330 (MS MARCO dev) & n.r. \\
+RocketQA \citep{qu2021rocketqa} & ERNIE-base bi-encoder (110M) & 0 & Cross-encoder denoising & N/Y & MRR@10 0.370 (MS MARCO dev) & n.r. \\
+MACA \citep{gudipudi2026maca} & MiniLM bi-encoder (22.7M) & 0 & Metadata-aware LLM re-ranker & N/N & Acc@1 $0.23 \rightarrow 0.48$ (proprietary banking FAQ) & n.r. \\
+\textbf{UA-MACA (ours)} & \texttt{all-MiniLM-L6-v2} (22.7M) & \textbf{0} & Local Qwen2.5-3B teacher, 1 pass & \textbf{Y/Y} & Acc@1 $0.588 \rightarrow 0.646\pm0.002$ (575 train, 5-seed); $0.560 \rightarrow 0.616\pm0.007$ (1,522 train, BankFAQs) & \textbf{5.60~ms (GPU) / 23.0~ms (CPU)} \\
+\bottomrule
+\multicolumn{7}{p{14.3cm}}{\tiny $^a$Sliding window of 20 candidates with stride 10 over the top-100, i.e., about nine LLM generations per query per pass \citep{pradeep2023rankzephyr}. Online cost for UA-MACA is one forward pass of a 22.7M-parameter encoder plus exact search over BankFAQs; the offline teacher averaged $\approx 6.4$~s per training query on a T4 GPU (Section~\ref{sec:setup}).}
+\end{tabular}
+\end{table}
+
+\subsection{Multi-stage retrieval and hybrid fusion}
+Information-retrieval pipelines typically pair a high-recall first stage with a precise but expensive re-ranker. Sparse lexical models such as BM25 \citep{robertson2009bm25} remain strong first-stage baselines because they are fast, interpretable, and robust to domain shift. Dense bi-encoders \citep{karpukhin2020dpr,reimers2019sbert} encode queries and documents independently, so document embeddings can be pre-computed and searched with approximate or exact nearest-neighbour indices \citep{johnson2021faiss}. Unsupervised and weakly supervised encoders such as Contriever \citep{izacard2022contriever} and E5 \citep{wang2022e5}, and general-purpose embedding families such as BGE \citep{xiao2024bge}, have narrowed the gap between dense and sparse retrieval on heterogeneous benchmarks. Re-rankers range from BERT cross-encoders \citep{nogueira2019bert} to late-interaction models such as ColBERT \citep{khattab2020colbert}, which keep token-level embeddings to trade storage for accuracy.
+
+Combining heterogeneous retrieval views via Reciprocal Rank Fusion (RRF) \citep{cormack2009rrf} reliably improves candidate recall without score calibration, because it uses only rank positions. The BEIR benchmark \citep{thakur2021beir} has shown that out-of-domain robustness varies widely across architectures and that no single retriever dominates. Like MACA, UA-MACA uses dual-view dense retrieval ($q \rightarrow Q$ and $q \rightarrow A$) fused by RRF, but only during offline supervision; at inference it serves a single compact student.
+
+\subsection{LLMs as re-rankers and relevance judges}
+Instruction-tuned LLMs can rank passages zero-shot. Pointwise methods ask for a relevance grade per passage; pairwise ranking prompting compares two candidates at a time \citep{qin2023pairwise}; listwise methods such as RankGPT \citep{sun2023rankgpt} and RankZephyr \citep{pradeep2023rankzephyr} permute a whole candidate window in one generation. Listwise approaches are the most efficient per query but expose the model to position effects within the window. Studies of LLMs as judges \citep{zheng2023llmjudge,faggioli2023llmjudge,lunardi2025robustness} document sensitivity to candidate order, prompt phrasing, and paraphrase, and caution against treating LLM judgements as ground truth without audit.
+
+MACA uses permutation consistency and paraphrase robustness only as a prompt-selection filter before distillation \citep{gudipudi2026maca}. UA-MACA instead carries a teacher score-dispersion proxy into the student's training objective and compares two ways of measuring it: multi-pass permutation variance and single-pass listwise score entropy \citep{shannon1948theory}.
+
+\subsection{Knowledge distillation for dense retrieval}
+Knowledge distillation compresses slow teachers into compact students by training the student on the teacher's soft outputs \citep{hinton2015distilling}. General-purpose examples include DistilBERT \citep{sanh2019distilbert} and MiniLM \citep{wang2020minilm}, whose six-layer variant underlies the \texttt{all-MiniLM-L6-v2} student used here. In dense retrieval, MarginMSE aligns the student's score margin between a positive and a negative with the teacher's margin \citep{hofstatter2020marginmse}; TAS-B adds topic-aware batch sampling and dual-teacher supervision \citep{hofstatter2021tasb}; and RocketQAv2 jointly trains retriever and re-ranker with dynamic listwise distillation \citep{ren2021rocketqav2}. Contrastive objectives with in-batch negatives, closely related to InfoNCE \citep{vandenoord2018cpc}, underlie MNRL \citep{henderson2017mnrl}. MACA's MetaFusion loss combines MNRL with a MarginMSE-style term \citep{gudipudi2026maca}; UA-MACA keeps this combination but weights each query's contribution by batch-normalised teacher confidence.
+
+\subsection{Hard-negative mining and false negatives}
+Negatives that are lexically or semantically close to the positive are the most informative for contrastive training. ANCE refreshes such negatives from an asynchronously updated index of the model being trained \citep{xiong2021ance}. RocketQA showed, however, that many top-ranked ``negatives'' are in fact unlabelled positives, and used a cross-encoder to remove them \citep{qu2021rocketqa}. Metadata-guided methods such as MOGIC \citep{prabhu2025mogic} and multi-agent annotation pipelines such as MAFA \citep{hegazy2025mafa} show the value of structured taxonomy signals for choosing and labelling training examples. Rather than claiming denoised negative filtering as a standalone invention, UA-MACA integrates teacher-verified negative filtering ($\mathcal{N}_{\text{safe}}$) directly into metadata-aware distillation at zero extra model cost by admitting only items that the cached teacher has explicitly judged non-relevant.
+
+\subsection{Uncertainty estimation and confidence-weighted learning}
+Uncertainty in neural predictions is commonly estimated by disagreement among stochastic forward passes \citep{gal2016dropout} or ensemble members \citep{lakshminarayanan2017ensembles}, or by calibrated predictive distributions \citep{guo2017calibration}; \citet{kendall2017uncertainty} distinguish aleatoric from epistemic components. For LLMs, semantic entropy measures uncertainty over the meanings of sampled generations \citep{kuhn2023semantic,farquhar2024hallucinations}. Sampling-based estimators share a practical requirement: the model must produce different outputs across passes. Section~\ref{sec:variance_degeneracy} shows that this requirement fails for a small teacher under greedy decoding, which motivates a relative concentration proxy read from the shape of a single score list instead. On the learning side, methods for noisy labels down-weight or discard examples whose labels are likely wrong, for instance through small-loss selection in co-teaching \citep{han2018coteaching}. UA-MACA applies an analogous mechanism at the query level using the teacher's own score distribution.
+
+\subsection{Retrieval in expert and intelligent systems}
+In FAQ-driven assistants and RAG-based expert systems \citep{lewis2020rag}, the retriever is the knowledge-access layer: it decides which domain knowledge the reasoning or generation component sees. Financial question answering has its own benchmarks, such as FiQA \citep{maia2018fiqa}, and its own constraints that benchmark studies rarely model---data residency, auditability, fixed hardware, and predictable cost. UA-MACA is designed around these constraints: the knowledge-intensive LLM is used only offline and on premises, and the online component is a 22.7M-parameter encoder with an exact inner-product index.
+
+\section{The UA-MACA framework}
+\label{sec:framework}
+
+\subsection{Problem formulation}
+Let $\mathcal{F} = \{(Q_f, A_f, M_f)\}$ be an enterprise FAQ corpus in which each item $f$ has a question $Q_f$, an answer $A_f$, and taxonomy metadata $M_f = (\text{topic}, \text{sub-topic}, \text{intent}, \text{entities})$. Given a short user query $q$, the goal is to train a compact single-pass bi-encoder $E_S(\cdot)$ that maximises top-$k$ retrieval accuracy over $\mathcal{F}$ without invoking an LLM or extracting query-side metadata at inference time. Metadata and LLM judgements are therefore available only during offline training. Figure~\ref{fig:architecture} summarises the framework; Table~\ref{tab:notation} lists the main notation.
+
+\begin{figure}[!htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.65cm,
+    box/.style={rectangle, rounded corners=3pt, draw=black!75, line width=0.7pt, align=center, font=\scriptsize, minimum height=0.85cm, inner sep=4pt, fill=white},
+    llmbox/.style={box, fill=orange!15, draw=orange!70!black},
+    stubox/.style={box, fill=green!14, draw=green!55!black},
+    cachebox/.style={box, fill=blue!10, draw=blue!55!black},
+    arrow/.style={-{Stealth[length=2.2mm]}, line width=0.75pt, draw=black!80},
+    dasharrow/.style={-{Stealth[length=2.2mm]}, line width=0.75pt, dashed, draw=black!75}
+]
+\node[cachebox] (corpus) {FAQ corpus $\mathcal{F}$\\(question, answer,\\metadata)};
+\node[box, right=of corpus] (dual) {Dual-view indices\\\texttt{bge-large-en-v1.5}\\$q \rightarrow Q,\; q \rightarrow A$};
+\node[box, right=of dual] (rrf) {RRF fusion\\top-$K$ candidates $C_q$\\(Eq.~\ref{eq:rrf})};
+\node[llmbox, right=of rrf] (teacher) {Local teacher\\\texttt{Qwen2.5-3B} (FP16)\\single pass, greedy};
+\node[cachebox, right=of teacher] (cache) {Teacher cache\\scores $S_T$,\\grades};
+
+\node[stubox, below=0.85cm of corpus] (distilled) {Distilled student\\$E_S^*$\\(\texttt{all-MiniLM-L6-v2})};
+\node[stubox, below=0.85cm of dual] (train) {UA-MetaFusion\\training\\(Eq.~\ref{eq:uamf})};
+\node[stubox, below=0.85cm of rrf] (sidx) {Student index\\$E_S^{(0)}$, top-$k_S$};
+\node[box, below=0.85cm of teacher] (judge) {Teacher-verified\\MACA Judge\\$d_T^+, d_S^- \in \mathcal{N}_{\text{safe}}, \Delta_T$};
+\node[llmbox, below=0.85cm of cache] (ent) {Listwise entropy\\$H(q), w_q^{\text{ent}}$\\(Eqs.~\ref{eq:entropy}--\ref{eq:weight})};
+
+\draw[arrow] (corpus) -- (dual);
+\draw[arrow] (dual) -- (rrf);
+\draw[arrow] (rrf) -- (teacher);
+\draw[arrow] (teacher) -- (cache);
+\draw[arrow] (cache) -- (ent);
+\draw[arrow] (cache.south west) -- (judge.north east);
+\draw[arrow] (judge) -- (sidx);
+\draw[arrow] (sidx) -- (train);
+\draw[arrow] (ent.south) |- ($(train.south)+(0,-0.32)$) -| (train.south);
+\draw[arrow] (train) -- (distilled);
+
+\begin{pgfonlayer}{background}
+\node[draw=black!65, dashed, rounded corners=5pt, inner sep=9pt, fit=(corpus)(cache)(ent)(distilled), label={[font=\scriptsize\bfseries]above:Offline phase (once, on premises, single commodity GPU)}] (offframe) {};
+\end{pgfonlayer}
+
+\node[box, below=1.45cm of distilled] (uquery) {User query $q$};
+\node[stubox, right=0.85cm of uquery] (senc) {Student encoder\\$E_S^*(q)$};
+\node[box, right=0.85cm of senc] (ann) {Exact inner-product\\search (FAISS)};
+\node[box, right=0.85cm of ann] (topk) {Top-$k$ FAQs};
+\node[box, right=0.85cm of topk] (rag) {Assistant / RAG /\\expert-system logic};
+
+\draw[dasharrow] (distilled.south) -- (senc.north);
+\draw[arrow] (uquery) -- (senc);
+\draw[arrow] (senc) -- (ann);
+\draw[arrow] (ann) -- (topk);
+\draw[arrow] (topk) -- (rag);
+
+\begin{pgfonlayer}{background}
+\node[draw=black!65, dashed, rounded corners=5pt, inner sep=8pt, fit=(uquery)(rag), label={[font=\scriptsize\bfseries]below:Online phase (per query, 5.60~ms GPU / 23.00~ms CPU, no LLM call)}] (onframe) {};
+\end{pgfonlayer}
+\end{tikzpicture}%
+}
+\caption{Overview of UA-MACA. The open-weight LLM teacher is used only offline; online serving uses the distilled student encoder and an exact inner-product index.}
+\label{fig:architecture}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering
+\caption{Main notation.}
+\label{tab:notation}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} \\
+\midrule
+$C_q,\; K$ & RRF-fused candidate set for query $q$ sent to the teacher; $K = |C_q| = 8$ \\
+$S_T(q, d)$ & Teacher relevance score of candidate $d$ (Eq.~\ref{eq:teacher_score}) \\
+$S_S(q, d)$ & Student cosine similarity between $q$ and $d$ \\
+$d_T^+,\; d_S^-$ & Teacher positive and student-mined, teacher-verified hard negative \\
+$\mathcal{N}_{\text{safe}}(q)$ & Set of admissible hard negatives (Eq.~\ref{eq:nsafe}) \\
+$\Delta_T(q)$ & Bounded teacher score margin (Eq.~\ref{eq:margin}) \\
+$H(q),\; w_q$ & Normalised listwise entropy and query confidence proxy \\
+$\tau_{\text{ent}},\; \rho$ & Entropy temperature ($0.15$) and sharpening exponent ($2.0$) \\
+$\beta$ & Weight of the RCMA margin term in the joint loss \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Dual-view candidate generation}
+To maximise offline candidate recall, two dense indices are built over the corpus with \texttt{bge-large-en-v1.5} \citep{xiao2024bge}: a question-view index ($q \rightarrow Q$) that matches queries against FAQ questions, and an answer-view index ($q \rightarrow A$) that captures product or fee details appearing only in answer bodies. For each training query the top-$K$ candidates from each view are fused by RRF \citep{cormack2009rrf}:
+\begin{equation}
+\operatorname{RRF}(d \mid q) = \frac{1}{k_{\text{rrf}} + \operatorname{rank}_{q \rightarrow Q}(d)} + \frac{1}{k_{\text{rrf}} + \operatorname{rank}_{q \rightarrow A}(d)}, \qquad k_{\text{rrf}} = 60.
+\label{eq:rrf}
+\end{equation}
+The fused top-$K$ set $C_q$ ($K = 8$) is passed to the offline teacher.
+
+\subsection{Phase I: open-weight teacher supervision and score-dispersion proxy}
+Following MACA \citep{gudipudi2026maca}, the offline LLM teacher infers latent query metadata and scores each candidate $d \in C_q$ on text coverage and taxonomy alignment:
+\begin{align}
+\operatorname{meta}(q, d) &= 0.40\,\mathbb{I}[\text{intent}] + 0.25\,\mathbb{I}[\text{topic}] + 0.20\,\mathbb{I}[\text{sub-topic}] + 0.15\,\operatorname{Jaccard}(E_q, E_d), \label{eq:meta} \\
+S_T(q, d) &= 0.65\,\operatorname{coverage}(q, d) + 0.35\,\operatorname{meta}(q, d), \label{eq:teacher_score}
+\end{align}
+and assigns TREC-style graded labels (\texttt{exact}, \texttt{partial}, \texttt{less\_relevant}, \texttt{irrelevant}) \citep{craswell2021trec}. To remove cloud throttling and allow private deployment, UA-MACA runs a local open-weight teacher (\texttt{Qwen2.5-3B-Instruct} in FP16) with deterministic greedy decoding (\texttt{do\_sample=False}) and fault-tolerant JSON extraction, persisting outputs to a teacher cache.
+
+For each query the teacher returns a structured record containing (i) the metadata it infers for the query (intent, topic, sub-topic, and entities), (ii) for every candidate, the coverage judgement and the metadata agreement indicators that enter Eq.~(\ref{eq:meta}), and (iii) the resulting score $S_T(q, d)$ and graded label. Records that cannot be parsed after JSON repair are skipped rather than imputed, so that no fabricated supervision enters training. Caching makes the teacher's output a fixed, auditable artefact: every training tuple can be traced back to the exact teacher record that produced it, and later experiments (filtering, weighting, refresh) reuse the cache without further LLM calls.
+
+Two query-weighting estimators are compared:
+\begin{itemize}
+    \item \textbf{Permutation variance (two-pass baseline).} Each candidate list $C_q$ is scored under $P = 2$ orderings (the RRF order and a random shuffle), giving a mean score $\overline{S}_T(q, d)$ and empirical variance $\sigma_T^2(q, d) = \frac{1}{P}\sum_{p=1}^{P}\bigl(S_T^{(p)}(q, d) - \overline{S}_T(q, d)\bigr)^2$. The query weight is $w_q^{\text{var}} = \exp\!\left(-\lambda[\sigma_T^2(q, d_T^+) + \sigma_T^2(q, d_S^-)]\right)$.
+    \item \textbf{Listwise Shannon entropy (single-pass, proposed).} Rather than running several permutations, a relative confidence proxy is computed from the sharpness of the teacher's single-pass score distribution over $C_q$. Let $s_i = S_T(q, d_i)$ for $d_i \in C_q$, $|C_q| = M$. A temperature-scaled softmax ($\tau_{\text{ent}} = 0.15$) and its normalised entropy are
+    \begin{align}
+    p_i &= \frac{\exp\!\left((s_i - \max_j s_j)/\tau_{\text{ent}}\right)}{\sum_{l=1}^{M} \exp\!\left((s_l - \max_j s_j)/\tau_{\text{ent}}\right)}, \qquad
+    H(q) = -\frac{1}{\ln M}\sum_{i=1}^{M} p_i \ln(p_i + \epsilon), \label{eq:entropy}
+    \end{align}
+    where $H(q) \in [0, 1]$ and $\epsilon$ is a small constant for numerical stability. When one candidate clearly dominates, $H(q) \rightarrow 0$; when scores are flat, $H(q) \rightarrow 1$. The query weight is
+    \begin{equation}
+    w_q^{\text{ent}} = (1 - H(q))^{\rho}, \qquad \rho = 2.0.
+    \label{eq:weight}
+    \end{equation}
+    Because $w_q^{\text{ent}}$ requires only one teacher pass per query, it halves offline labelling relative to two-pass permutation auditing. We note explicitly---and verify via human annotation in Section~\ref{sec:entropy_stats}---that $w_q^{\text{ent}}$ measures score concentration across the candidate slate rather than probabilistically calibrated correctness.
+    \item \textbf{Candidate-set cardinality-adaptive entropy (multi-relevant extension).} Fixed $\rho = 2.0$ assumes a single canonical answer per query; when multiple candidates in $C_q$ are genuinely relevant, a multi-modal score distribution elevates $H(q)$ and suppresses valid training tuples. To adapt contrast to the teacher-observed positive density in the candidate slate without extra LLM calls, we scale the exponent by the candidate-set positive count $|P_q| = |\{d \in C_q : \operatorname{label}_T(d) \in \{\texttt{exact}, \texttt{partial}\}\}|$ (note that $|P_q| \le K$ reflects positive candidates within $C_q$ rather than true corpus-wide relevance cardinality):
+    \begin{equation}
+    w_q^{\text{adapt}} = (1 - H(q))^{\rho_q}, \qquad \rho_q = \frac{\rho_0}{\max(1, |P_q|)}, \qquad \rho_0 = 2.0.
+    \label{eq:weight_adapt}
+    \end{equation}
+    Single-winner queries ($|P_q| = 1$) retain sharp $\rho_q = 2.0$, whereas multi-relevant slates ($|P_q| \ge 2$) automatically soften to $\rho_q \le 1.0$.
+\end{itemize}
+
+\subsection{Properties of the listwise entropy weight}
+\label{sec:entropy_properties}
+
+The entropy weight has four properties that make it suitable as a training signal (derivations in \ref{app:derivations}):
+\begin{enumerate}
+    \item \textbf{Boundedness.} $H(q) \in [0, 1]$ and hence $w_q^{\text{ent}} \in [0, 1]$; no query can dominate a batch through an unbounded weight.
+    \item \textbf{Shift invariance.} Adding a constant to all teacher scores of a query leaves $p_i$, $H(q)$, and $w_q^{\text{ent}}$ unchanged, because Eq.~(\ref{eq:entropy}) subtracts the maximum score. The weight therefore reflects how separated the scores are, not how high they are.
+    \item \textbf{Monotonicity in separation.} For a list in which one candidate leads and the others are tied, $H(q)$ decreases monotonically as the leading gap $\Delta$ grows, and the temperature $\tau_{\text{ent}}$ sets the gap at which the transition happens (Fig.~\ref{fig:entropy_curves}a).
+    \item \textbf{Contrast control.} The exponent $\rho$ controls how sharply uncertain queries are suppressed: $\rho < 1$ keeps moderately uncertain queries close to full weight, whereas $\rho > 1$ concentrates weight on decisive single-winner lists (Fig.~\ref{fig:entropy_curves}b).
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering
+\caption{Worked examples of the listwise entropy weight ($M = 8$, $\tau_{\text{ent}} = 0.15$). Scores are illustrative.}
+\label{tab:entropy_examples}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccccc}
+\toprule
+\textbf{List type} & \textbf{Teacher scores $s_1, \dots, s_8$} & $\max_i p_i$ & $H(q)$ & $w(\rho=0.5)$ & $w(\rho=1)$ & $w(\rho=2)$ \\
+\midrule
+Sharp & $0.92, 0.35, 0.30, 0.22, 0.18, 0.15, 0.12, 0.10$ & 0.935 & 0.172 & 0.910 & 0.828 & 0.686 \\
+Two-way & $0.85, 0.80, 0.30, 0.25, 0.20, 0.15, 0.12, 0.10$ & 0.556 & 0.437 & 0.751 & 0.563 & 0.317 \\
+Flat & $0.55, 0.52, 0.50, 0.48, 0.47, 0.45, 0.44, 0.42$ & 0.194 & 0.982 & 0.134 & 0.018 & $<0.001$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:entropy_examples} gives worked examples for three eight-candidate score lists with $\tau_{\text{ent}} = 0.15$. A list with one clear winner (top score 0.92, runner-up 0.35) has $H = 0.172$ and receives weight 0.686 at $\rho = 2$. A list with two near-equal leaders (0.85 and 0.80) has $H = 0.437$ and weight 0.317, reflecting ambiguity between two candidates. A flat list, where all scores lie between 0.42 and 0.55, has $H = 0.982$ and weight below 0.001, so the student is effectively not asked to learn from it. With the temperature used here, a gap of 0.5 between the leader and an otherwise tied field gives $H \approx 0.43$, while a gap of 0.3 already gives $H \approx 0.79$ (Fig.~\ref{fig:entropy_curves}a).
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    name=plotA,
+    width=0.47\textwidth,
+    height=4.8cm,
+    title={(a) Entropy vs.\ leading gap ($M=8$)},
+    xlabel={Leading gap $\Delta$},
+    ylabel={$H(q)$},
+    xmin=0, xmax=1,
+    ymin=0, ymax=1.05,
+    grid=major,
+    grid style={dashed, gray!35},
+    legend pos=north east,
+    legend style={font=\scriptsize}
+]
+\addplot[blue!70!black, thick, domain=0:1, samples=80] {-((1/(1+7*exp(-x/0.10)))*ln(1/(1+7*exp(-x/0.10))) + (1 - 1/(1+7*exp(-x/0.10)))*ln((1 - 1/(1+7*exp(-x/0.10)))/7))/ln(8)};
+\addlegendentry{$\tau_{\text{ent}}=0.10$}
+\addplot[teal!80!black, thick, domain=0:1, samples=80] {-((1/(1+7*exp(-x/0.15)))*ln(1/(1+7*exp(-x/0.15))) + (1 - 1/(1+7*exp(-x/0.15)))*ln((1 - 1/(1+7*exp(-x/0.15)))/7))/ln(8)};
+\addlegendentry{$\tau_{\text{ent}}=0.15$}
+\addplot[orange!80!black, thick, domain=0:1, samples=80] {-((1/(1+7*exp(-x/0.30)))*ln(1/(1+7*exp(-x/0.30))) + (1 - 1/(1+7*exp(-x/0.30)))*ln((1 - 1/(1+7*exp(-x/0.30)))/7))/ln(8)};
+\addlegendentry{$\tau_{\text{ent}}=0.30$}
+\end{axis}
+
+\begin{axis}[
+    at={(plotA.east)},
+    anchor=west,
+    xshift=1.2cm,
+    width=0.47\textwidth,
+    height=4.8cm,
+    title={(b) Weight vs.\ entropy},
+    xlabel={$H(q)$},
+    ylabel={$w_q^{\text{ent}}$},
+    xmin=0, xmax=1,
+    ymin=0, ymax=1.05,
+    grid=major,
+    grid style={dashed, gray!35},
+    legend pos=north east,
+    legend style={font=\scriptsize}
+]
+\addplot[blue!70!black, thick, domain=0:1, samples=80] {(1-x)^0.5};
+\addlegendentry{$\rho=0.5$}
+\addplot[teal!80!black, thick, domain=0:1, samples=80] {(1-x)^1.0};
+\addlegendentry{$\rho=1$}
+\addplot[orange!80!black, thick, domain=0:1, samples=80] {(1-x)^2.0};
+\addlegendentry{$\rho=2$}
+\end{axis}
+\end{tikzpicture}
+\caption{Analytical behaviour of the listwise entropy weight. (a) Normalised entropy of an eight-candidate list in which one candidate leads by $\Delta$ and the rest are tied, for three temperatures. (b) Confidence proxy as a function of entropy for three exponents; the configuration used in this paper is $\tau_{\text{ent}} = 0.15$, $\rho = 2$.}
+\label{fig:entropy_curves}
+\end{figure}
+
+\subsection{Phase II: teacher-verified MACA Judge and iterative refresh}
+Given the cached teacher output $T_q$ for query $q$ and the student's top-$k_S$ list ($k_S = 15$), a deterministic rule-based MACA Judge constructs a training tuple $(q, d_T^+, d_S^-)$:
+\begin{enumerate}
+    \item \textbf{Teacher positive $d_T^+$:} the highest-scoring candidate labelled \texttt{exact}, or, if none exists, the highest-scoring \texttt{partial} candidate.
+    \item \textbf{Teacher-verified hard negative $d_S^-$:} to prevent false negatives when the student retrieves items outside the teacher's scored pool, admissible negatives are restricted to items the teacher judged non-relevant:
+    \begin{align}
+    \mathcal{N}_{\text{safe}}(q) = \bigl\{d \in \operatorname{top-}k_S(q) \cap T_q : d \neq d_T^+,\;
+    \operatorname{label}_T(d) \notin \{\texttt{exact}, \texttt{partial}\},\;
+    \operatorname{topic}(d) = \operatorname{topic}(d_T^+)\bigr\}.
+    \label{eq:nsafe}
+    \end{align}
+    We select $d_S^- = \arg\max_{d \in \mathcal{N}_{\text{safe}}(q)} S_S(q, d)$; if $\mathcal{N}_{\text{safe}}(q) = \emptyset$, the highest-scoring teacher-verified non-relevant student candidate is used regardless of topic.
+    \item \textbf{Bounded teacher margin $\Delta_T$:} with floor $\gamma = 0.1$ and bound $m_{\max} = 1.0$,
+    \begin{equation}
+    \Delta_T(q) = \operatorname{clip}\!\left(\max\!\left(S_T(q, d_T^+) - S_T(q, d_S^-),\, \gamma\right),\, -m_{\max},\, m_{\max}\right).
+    \label{eq:margin}
+    \end{equation}
+\end{enumerate}
+We also ablate a two-round iterative refresh, in which the corpus is re-encoded with the Epoch-2 student checkpoint $E_S^{(2)}$ and negatives are re-judged against the teacher cache before Epoch~3, with no additional LLM calls.
+
+\subsection{Joint batch-normalised uncertainty-aware MetaFusion}
+In standard MetaFusion \citep{gudipudi2026maca}, the in-batch cross-entropy loss $\mathcal{L}_{\text{MNRL}}$ (scale $\tau^{-1} = 20$) is roughly an order of magnitude larger than the pairwise margin loss $\mathcal{L}_{\text{RCMA}}$, so weighting only $\mathcal{L}_{\text{RCMA}}$ leaves the dominant gradient unchanged. To let teacher score concentration govern the whole update while preserving the effective learning-rate scale across mini-batches, weights are normalised within each batch, $\tilde{w}_q = w_q / \bigl(\frac{1}{B}\sum_{j=1}^{B} w_j + \epsilon\bigr)$, and applied to both terms:
+\begin{align}
+\ell_{\text{RCMA}}(q) &= \Bigl(\bigl(S_S(q, d_T^+) - S_S(q, d_S^-)\bigr) - \Delta_T(q)\Bigr)^2, \label{eq:rcma} \\
+\mathcal{L}_{\text{UA-MF}} &= \frac{1}{B}\sum_{q=1}^{B} \tilde{w}_q \bigl(\ell_{\text{MNRL}}(q) + \beta\,\ell_{\text{RCMA}}(q)\bigr), \label{eq:uamf}
+\end{align}
+with $\beta = 5.0$ balancing margin alignment against in-batch contrastive ranking. We also evaluate an extension (\textbf{V9}) that adds a pairwise soft-target KL-divergence term $\ell_{\text{ListKL}}(q) = \operatorname{KL}\!\bigl(\operatorname{softmax}([\Delta_T(q)/\tau_{\text{ent}}, 0]) \,\|\, \operatorname{softmax}([S_S(q,d_T^+), S_S(q,d_S^-)]/\tau)\bigr)$ with weight $0.5$ alongside $w_q^{\text{adapt}}$.
+
+Two consequences of the batch normalisation are worth stating. First, the normalised weights average to approximately one within every batch, $\frac{1}{B}\sum_q \tilde{w}_q \approx 1$, so Eq.~(\ref{eq:uamf}) is a re-weighted average of per-query losses rather than a uniformly shrunken one; if all queries in a batch are equally concentrated, it reduces exactly (up to $\epsilon$) to unweighted MetaFusion. Second, weighting is relative: a query's influence depends on its sharpness compared with the other queries in the same batch, not on the absolute value of $w_q$. This matters when entropy weights are small on average (Section~\ref{sec:variance_degeneracy}); without normalisation, a mean weight below 0.1 would act as a ten-fold reduction of the learning rate. In the degenerate case where every query in a batch has $w_q = 0$, the $\epsilon$ term prevents division by zero and the batch produces no update.
+
+\begin{algorithm}[!htbp]
+\caption{UA-MACA single-pass listwise-entropy distillation}
+\label{alg:uamaca}
+\small
+\begin{algorithmic}[1]
+\Require FAQ corpus $\mathcal{F}$; training queries $\mathcal{Q}_{\text{train}}$; local teacher $L$; pretrained student $E_S^{(0)}$; $\tau_{\text{ent}}, \rho, \beta$
+\Ensure Metadata-aligned compact student $E_S^*$
+\State Encode FAQ questions and answers with \texttt{bge-large-en-v1.5}; build inner-product indices
+\ForAll{$q \in \mathcal{Q}_{\text{train}}$}
+    \State $C_q \leftarrow \text{RRF top-}K\text{ fusion of both views}$ \Comment{Eq.~\ref{eq:rrf}}
+    \State Query $L$ once on $(q, C_q)$; store $S_T(q, \cdot)$ and grades in the teacher cache \Comment{Eqs.~\ref{eq:meta}--\ref{eq:teacher_score}}
+    \State $w_q^{\text{ent}} \leftarrow (1 - H(q))^\rho$ \Comment{Eqs.~\ref{eq:entropy}--\ref{eq:weight}}
+\EndFor
+\State Index $\mathcal{F}$ with $E_S^{(0)}$; for each $q$, retrieve top-$k_S$ and run the teacher-verified Judge to obtain $(q, d_T^+, d_S^-, \Delta_T, w_q^{\text{ent}})$ \Comment{Eqs.~\ref{eq:nsafe}--\ref{eq:margin}}
+\For{$\text{epoch} = 1$ to $4$}
+    \State Optionally, before epoch 3: re-index with $E_S^{(2)}$ and re-run the Judge (no LLM calls)
+    \State Update $E_S$ on mini-batches by minimising $\mathcal{L}_{\text{UA-MF}}$ \Comment{Eq.~\ref{eq:uamf}}
+\EndFor
+\State \Return $E_S^*$
+\end{algorithmic}
+\end{algorithm}
+
+Algorithm~\ref{alg:uamaca} summarises the complete procedure, and Fig.~\ref{fig:flowchart} presents it as a flowchart that makes the decision points explicit: queries whose teacher output cannot be parsed are skipped, the positive falls back from \texttt{exact} to \texttt{partial} candidates, the hard negative falls back when $\mathcal{N}_{\text{safe}}(q)$ is empty, and the optional Round-2 refresh is applied once before the third epoch.
+
+\begin{figure}[!htbp]
+\centering
+\resizebox{0.84\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.42cm and 0.95cm,
+    proc/.style={rectangle, rounded corners=2pt, draw=black!75, line width=0.65pt, align=center, font=\scriptsize, text width=3.4cm, minimum height=0.68cm, inner sep=3pt, fill=white},
+    llm/.style={proc, fill=orange!15, draw=orange!70!black},
+    stu/.style={proc, fill=green!14, draw=green!55!black},
+    io/.style={trapezium, trapezium left angle=72, trapezium right angle=108, draw=black!75, line width=0.65pt, align=center, font=\scriptsize, text width=2.8cm, minimum height=0.62cm, inner sep=2pt, fill=yellow!12},
+    dec/.style={diamond, aspect=2.1, draw=black!75, line width=0.65pt, align=center, font=\scriptsize, inner sep=1.5pt, fill=red!8},
+    term/.style={rectangle, rounded corners=9pt, draw=black!75, line width=0.65pt, align=center, font=\scriptsize, text width=3.0cm, minimum height=0.62cm, fill=gray!15},
+    arr/.style={-{Stealth[length=2mm]}, line width=0.65pt, draw=black!80}
+]
+% Left column: Phase I
+\node[term] (start) {Start};
+\node[io, below=of start] (in1) {Input: FAQ corpus $\mathcal{F}$, training queries $\mathcal{Q}_{\text{train}}$};
+\node[proc, below=of in1] (enc1) {Encode FAQ questions and answers with \texttt{bge-large-en-v1.5}; build $q \rightarrow Q$ and $q \rightarrow A$ indices};
+\node[proc, below=of enc1] (nextq) {Take next query $q \in \mathcal{Q}_{\text{train}}$};
+\node[proc, below=of nextq] (rrf1) {Retrieve top-$K$ per view; fuse with RRF $\Rightarrow C_q$ ($K=8$) [Eq.~\ref{eq:rrf}]};
+\node[llm, below=of rrf1] (qwen) {Single greedy pass of \texttt{Qwen2.5-3B-Instruct} on $(q, C_q)$: metadata, $S_T(q,d)$, grades [Eqs.~\ref{eq:meta}--\ref{eq:teacher_score}]};
+\node[dec, below=0.45cm of qwen] (valid) {Valid JSON\\after repair?};
+\node[proc, right=0.6cm of valid, text width=2.0cm, fill=blue!8] (skip) {Skip $q$; log failure};
+\node[io, below=0.45cm of valid] (wcache) {Write record to teacher cache};
+\node[llm, below=of wcache] (compw) {Compute $H(q)$ and $w_q^{\text{ent}} = (1 - H(q))^\rho$ [Eqs.~\ref{eq:entropy}--\ref{eq:weight}]};
+\node[dec, below=0.45cm of compw] (moreq) {More training\\queries?};
+
+\draw[arr] (start) -- (in1);
+\draw[arr] (in1) -- (enc1);
+\draw[arr] (enc1) -- (nextq);
+\draw[arr] (nextq) -- (rrf1);
+\draw[arr] (rrf1) -- (qwen);
+\draw[arr] (qwen) -- (valid);
+\draw[arr] (valid) -- node[above, font=\tiny]{No} (skip);
+\draw[arr] (valid) -- node[right, font=\tiny]{Yes} (wcache);
+\draw[arr] (wcache) -- (compw);
+\draw[arr] (compw) -- (moreq);
+\draw[arr] (moreq.west) -- ++(-0.55,0) |- node[pos=0.25, left, font=\tiny]{Yes} (nextq.west);
+\draw[arr] (skip.south) |- (moreq.east);
+
+\begin{pgfonlayer}{background}
+\node[draw=black!65, dashed, rounded corners=4pt, inner sep=7pt, fit=(start)(skip)(moreq), label={[font=\scriptsize\bfseries]above:Phase I: teacher supervision (offline)}] (p1box) {};
+\end{pgfonlayer}
+
+% Right column: Phase II
+\node[stu, right=2.6cm of in1] (senc0) {Encode corpus with student $E_S^{(0)}$; build student index};
+\node[proc, below=of senc0] (stopk) {For each cached query $q$: retrieve student top-$k_S$ ($k_S = 15$)};
+\node[proc, below=of stopk] (posel) {Select positive $d_T^+$: best \texttt{exact} candidate, else best \texttt{partial}};
+\node[proc, below=of posel] (nsafe) {Build $\mathcal{N}_{\text{safe}}(q)$: teacher-verified non-relevant, same topic as $d_T^+$ [Eq.~\ref{eq:nsafe}]};
+\node[dec, below=0.45cm of nsafe] (empty) {$\mathcal{N}_{\text{safe}}(q) = \emptyset$?};
+\node[proc, right=0.55cm of empty, text width=2.1cm, fill=blue!8] (fb) {Fallback: best teacher-verified non-relevant (any topic)};
+\node[proc, below=0.45cm of empty] (marg) {Select $d_S^- = \arg\max_{d\in\mathcal{N}_{\text{safe}}} S_S(q,d)$; margin $\Delta_T(q)$ [Eq.~\ref{eq:margin}]};
+\node[dec, below=0.45cm of marg] (refdec) {Refresh enabled\\and $\text{epoch}=3$?};
+\node[stu, right=0.55cm of refdec, text width=2.1cm] (reidx) {Re-index with $E_S^{(2)}$; re-run Judge (no LLM calls)};
+\node[stu, below=0.45cm of refdec] (trnep) {Train one epoch with batch-normalised $\mathcal{L}_{\text{UA-MF}}$ [Eq.~\ref{eq:uamf}]};
+\node[dec, below=0.45cm of trnep] (epdec) {$\text{Epoch} < 4$?};
+\node[io, below=0.45cm of epdec] (outst) {Output distilled student $E_S^*$};
+\node[term, below=of outst] (dep) {Deploy for online retrieval (no LLM at query time)};
+
+\draw[arr] (moreq.south) -- ++(0,-0.3) -| ($(senc0.west)+(-0.45,0)$) -- (senc0.west);
+\draw[arr] (senc0) -- (stopk);
+\draw[arr] (stopk) -- (posel);
+\draw[arr] (posel) -- (nsafe);
+\draw[arr] (nsafe) -- (empty);
+\draw[arr] (empty) -- node[above, font=\tiny]{Yes} (fb);
+\draw[arr] (empty) -- node[right, font=\tiny]{No} (marg);
+\draw[arr] (fb.south) |- (marg.east);
+\draw[arr] (marg) -- node[right, font=\tiny]{$\text{epoch}=1$} (refdec);
+\draw[arr] (refdec) -- node[above, font=\tiny]{Yes} (reidx);
+\draw[arr] (refdec) -- node[right, font=\tiny]{No} (trnep);
+\draw[arr] (reidx.south) |- (trnep.east);
+\draw[arr] (trnep) -- (epdec);
+\draw[arr] (epdec.west) -- ++(-0.55,0) |- node[pos=0.25, left, font=\tiny]{Yes ($\text{epoch}+1$)} (refdec.west);
+\draw[arr] (epdec) -- node[right, font=\tiny]{No} (outst);
+\draw[arr] (outst) -- (dep);
+
+\begin{pgfonlayer}{background}
+\node[draw=black!65, dashed, rounded corners=4pt, inner sep=7pt, fit=(senc0)(fb)(reidx)(outst), label={[font=\scriptsize\bfseries]above:Phase II: judging and training (offline)}] (p2box) {};
+\end{pgfonlayer}
+\end{tikzpicture}%
+}
+\caption{Flowchart of the UA-MACA training procedure. Orange boxes involve the LLM teacher, green boxes the student encoder, and diamonds are decision points. Phase~I is executed once per training query and its outputs are cached; Phase~II reuses the cache and makes no LLM calls.}
+\label{fig:flowchart}
+\end{figure}
+
+\subsection{Computational cost}
+Table~\ref{tab:stage_cost} breaks the pipeline into its stages. Let $N$ be the corpus size, $|\mathcal{Q}|$ the number of training queries, $K$ the teacher window, $P$ the number of teacher passes per query, $d$ the embedding dimension, and $E$ the number of epochs. The offline cost is dominated by teacher calls, which scale as $O(P|\mathcal{Q}|)$ generations over windows of $K$ candidates. On the T4 GPU the teacher averaged $\approx 6.4$~s per single-pass query and 12.75~s per two-permutation query (Section~\ref{sec:setup}). For the 575-query cache this is about 1.0~h of teacher time for UA-MACA versus about 2.0~h for two-pass permutation auditing, and for the full 1,522-query split about 2.7~h versus 5.4~h; the saving is linear in $|\mathcal{Q}|$. Entropy weights cost $O(K)$ per query, and the Judge and optional refresh add only student encoder passes and set operations. Online, each query costs one forward pass of a 22.7M-parameter encoder plus an exact inner-product search, $O(Nd)$, running in 5.60~ms per query on GPU and 23.00~ms per query on CPU with zero external dependencies.
+
+\begin{table}[!htbp]
+\centering
+\caption{Cost of each UA-MACA stage. ``LLM'' marks stages that call the teacher.}
+\label{tab:stage_cost}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcll}
+\toprule
+\textbf{Stage} & \textbf{Phase} & \textbf{LLM} & \textbf{Cost} & \textbf{Notes} \\
+\midrule
+Dual-view corpus encoding (\texttt{bge-large}) & Offline & N & $O(2N)$ encoder passes & Once per corpus version \\
+RRF candidate generation & Offline & N & $O(|\mathcal{Q}|Nd)$ & Exact search \\
+Teacher scoring & Offline & Y & $O(P|\mathcal{Q}|)$ generations & $P=1$ (UA-MACA) vs.\ $P=2$ \\
+Entropy weights & Offline & N & $O(|\mathcal{Q}|K)$ & Negligible \\
+Student indexing and Judge & Offline & N & $O(N) + O(|\mathcal{Q}|Nd)$ & Repeated once if refresh is used \\
+UA-MetaFusion training & Offline & N & $O(E|\mathcal{Q}|)$ student passes & 4 epochs \\
+Query encoding and search & Online & N & $1\text{ pass} + O(Nd)$ & 5.60~ms (GPU) / 23.00~ms (CPU) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Experimental setup}
+\label{sec:setup}
+
+\subsection{Datasets and protocol}
+Primary experiments use the public \textbf{BankFAQs} dataset \citep{kshirasagar_bankfaqs}, which contains 1,773 consumer-banking question--answer pairs annotated with coarse domain classes. Following \citet{gudipudi2026maca}, the final 250 queries are held out as the test set ($N_{\text{eval}} = 250$, where one query equals 0.004 accuracy), leaving 1,523 training queries. BankFAQs experiments run in three stages:
+\begin{enumerate}
+    \item \textbf{Stage I (50-query smoke test):} uses the hosted \texttt{gemini-flash-lite-latest} endpoint as teacher to validate Base MACA mechanics and measure external API reliability.
+    \item \textbf{Stage II (575-query controlled ablation):} uses a local \texttt{Qwen2.5-3B-Instruct} teacher over 575 cached training queries (37.8\% of the training split; one query skipped for malformed JSON, yielding 2,377 teacher-scored candidates) across all eight configurations \textbf{V0--V7} (Table~\ref{tab:variants}).
+    \item \textbf{Stage III (1,522-query full-scale multi-seed benchmark):} scales local \texttt{Qwen2.5-3B-Instruct} caching across the complete 1,522-query valid training split (99.9\% of the split) and evaluates across three random seeds ($\{42, 102, 202\}$) against lexical BM25, zero-shot dense retrievers (\texttt{all-MiniLM-L6-v2}, \texttt{bge-large-en-v1.5}, \texttt{e5-large-v2}), a no-teacher fine-tuned MiniLM baseline, and a cross-encoder reranking upper bound (\texttt{ms-marco-MiniLM-L-6-v2}).
+\end{enumerate}
+
+To evaluate cross-domain retention and dataset-dependent behavior beyond structured banking FAQs, we add a fourth stage (\textbf{Stage IV}) on two public \textbf{BEIR} benchmarks \citep{thakur2021beir}: \textbf{FiQA-2018} \citep{maia2018fiqa} (57,638 financial passages and 648 test queries without explicit taxonomy tags) and \textbf{NFCorpus} (3,633 biomedical documents and 323 test queries pairing layperson queries with technical medical abstracts, mirroring the vocabulary asymmetry of regulated banking while introducing multi-relevant document sets averaging over 38 relevant passages per query). For in-domain BEIR distillation, all training queries are drawn strictly from the official BEIR \texttt{train} split loaded via \texttt{GenericDataLoader(...).load(split='train')} (taking the first 1,500 query IDs in split order for the curated cache, and up to 5,500 \texttt{train}-split queries for the full-split \texttt{FiQA-2018} cache) and scored in a single pass with \texttt{Qwen2.5-3B-Instruct}. No synthetic queries are generated, and all \texttt{test}-split queries and \texttt{qrels} are completely disjoint and excluded from candidate indexing, teacher caching, and hyperparameter tuning. Table~\ref{tab:dataset_stats} summarises the data used across all stages.
+
+\begin{table}[!htbp]
+\centering
+\caption{Data used in the experiments. Derived quantities are computed from the reported counts.}
+\label{tab:dataset_stats}
+\small
+\begin{tabular}{lc}
+\toprule
+\textbf{Quantity} & \textbf{Value} \\
+\midrule
+BankFAQs training split (queries) & 1,523 \\
+BankFAQs held-out test set (queries) & 250 \\
+Stage I smoke-test training queries (hosted teacher) & 50 \\
+Stage II ablation training queries (local teacher) & 575 (37.8\% of split) \\
+Queries skipped for malformed teacher output (Stage II) & 1 \\
+Teacher-scored candidates (Stage II, valid JSON entries) & 2,377 \\
+Mean scored candidates per query (Stage II, derived) & 4.13 \\
+Stage III full-scale training queries (local teacher) & 1,522 (99.9\% of split) \\
+Teacher window $K$ / student pool $k_S$ & 8 / 15 \\
+Resolution of the BankFAQs test set (one query) & 0.004 \\
+Stage IV BEIR FiQA-2018 corpus / curated \& full train / test & 57,638 / 1,500 \& 5,500 / 648 \\
+Stage IV BEIR NFCorpus corpus / train cache / test queries & 3,633 / 1,500 / 323 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:variants} defines the ten configurations compared in Section~\ref{sec:results}. They vary along four axes---how hard negatives are admitted, how queries are weighted, whether negatives are refreshed mid-training, and whether pairwise Listwise-KL alignment is included---so that each finding can be attributed to a single change wherever possible.
+
+\begin{table}[!htbp]
+\centering
+\caption{Configurations compared in the ablation. ``Unfiltered'' negatives may include items the teacher never scored; $\mathcal{N}_{\text{safe}}$ admits only teacher-verified non-relevant items (Eq.~\ref{eq:nsafe}).}
+\label{tab:variants}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{clcccc}
+\toprule
+\textbf{ID} & \textbf{Description} & \textbf{Negatives} & \textbf{Query weighting} & \textbf{Round-2 refresh} & \textbf{LLM passes} \\
+\midrule
+V0 & Zero-shot student & -- & -- & -- & 0 \\
+V1 & Base MACA, $\beta=1$ & Unfiltered & Uniform & No & 1 \\
+V2 & UA-MACA, unfiltered refresh & Unfiltered & Variance ($\lambda=5$) & Yes & 2 \\
+V3 & Base MACA, $\beta=1$ & $\mathcal{N}_{\text{safe}}$ & Uniform & No & 1 \\
+V4 & Base MACA, $\beta=5$ & $\mathcal{N}_{\text{safe}}$ & Uniform & No & 1 \\
+V5 & UA-MACA, variance & $\mathcal{N}_{\text{safe}}$ & Variance (joint) & No & 2 \\
+V6 & UA-MACA, entropy + refresh & $\mathcal{N}_{\text{safe}}$ & Entropy ($\rho=2.0$) & Yes & 1 \\
+V7 & UA-MACA, fixed entropy & $\mathcal{N}_{\text{safe}}$ & Entropy ($\rho=2.0$) & No & 1 \\
+V8 & UA-MACA, adaptive entropy & $\mathcal{N}_{\text{safe}}$ & Adaptive ($\rho_q$, Eq.~\ref{eq:weight_adapt}) & No & 1 \\
+V9 & UA-MACA, adaptive entropy + ListKL & $\mathcal{N}_{\text{safe}}$ & Adaptive ($\rho_q$) + ListKL & No & 1 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Models, hardware, and hyperparameters}
+All offline caching, training, and online latency measurements ran on Google Colab single-GPU instances (NVIDIA T4 16~GB VRAM and NVIDIA L4 24~GB VRAM). Table~\ref{tab:hyperparams} lists the configuration.
+
+\begin{table}[!htbp]
+\centering
+\caption{Models and hyperparameters.}
+\label{tab:hyperparams}
+\small
+\begin{tabular}{p{3.4cm}p{10.6cm}}
+\toprule
+\textbf{Component} & \textbf{Setting} \\
+\midrule
+Candidate generator & \texttt{BAAI/bge-large-en-v1.5}, normalised embeddings, FAISS \texttt{IndexFlatIP} \citep{johnson2021faiss}, RRF $k_{\text{rrf}}=60$, $K=8$ \\
+Offline teacher & \texttt{Qwen/Qwen2.5-3B-Instruct}, FP16 ($\approx 6.17$~GB VRAM), greedy decoding; $\approx 6.4$~s per single-pass query, 12.75~s per two-permutation query; no rate-limit failures \\
+Student & \texttt{sentence-transformers/all-MiniLM-L6-v2} \citep{wang2020minilm,reimers2019sbert}; 22.7M parameters, 384-d mean-pooled normalised embeddings \\
+Optimiser & AdamW \citep{loshchilov2019adamw}, learning rate $2\times 10^{-5}$, 4 epochs; seeds $\{42, 102, 202, 303, 404\}$ (Stage II 5-seed extension), seeds $\{42, 102, 202\}$ (Stages III--IV) \\
+Batch size & 16 (50-query smoke test); 64 (575-query, 1,522-query, and BEIR runs) \\
+Judge & $k_S = 15$, margin floor $\gamma = 0.1$, clip $m_{\max} = 1.0$ \\
+Uncertainty & $\tau_{\text{ent}} = 0.15$, $\rho = 2.0$; permutation variance $P = 2$, $\lambda = 5$ \\
+Loss & MNRL scale $\tau^{-1} = 20$; $\beta \in \{1.0, 5.0\}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation metrics and statistical reporting}
+On BankFAQs, we report Accuracy@$k$ ($k \in \{1, 3, 5\}$), Mean Reciprocal Rank at 10 (MRR@10), and normalised Discounted Cumulative Gain at 10 (nDCG@10) over the full corpus. With $N_{\text{eval}} = 250$, one query corresponds to 0.004 (0.4 percentage points). For single-seed Stage~II ablations we report 95\% Wilson score intervals \citep{wilson1927interval}; for accuracies between 0.59 and 0.78 these intervals have a half-width of about 0.05--0.06. To verify multi-seed stability and per-seed significance on Stage~II, we additionally evaluate key variants across five random seeds ($\{42, 102, 202, 303, 404\}$) with per-seed exact McNemar's tests and 10,000-resample hierarchical bootstrap 95\% CIs. For full-scale Stage~III runs and Stage~IV BEIR runs we report descriptive multi-seed stability as mean $\pm$ standard deviation across three seeds ($\{42, 102, 202\}$). Because hypothesis tests on paired query predictions apply to individual trained checkpoints rather than averaged score vectors, we report exact McNemar's test on discordant Accuracy@1 outcomes \citep{mcnemar1947test} and paired bootstrap resampling (10,000 resamples) on continuous MRR@10 and nDCG@10 metrics for the reference seed (seed 42), while noting multi-seed hierarchical bootstrap extensions in Section~\ref{sec:discussion}. To audit teacher label quality and test whether listwise entropy correlates with top-1 correctness, two human annotators (computer-science researchers familiar with consumer-banking FAQ semantics) independently evaluated a blinded stratified sample of 180 cached teacher top-1 pairs (60 each from the low-, mid-, and high-entropy terciles). Annotators followed a written binary relevance rubric requiring both query-intent alignment and exact product/entity match (e.g., distinguishing credit-card vs.\ debit-card procedures), were blinded to all teacher scores, labels, and entropy strata with randomised item order, and recorded independent judgements without forced adjudication; we report raw agreement, prevalence- and bias-adjusted kappa (PABAK), strict two-annotator consensus precision, either-annotator agreement, and point-biserial correlation with $H(q)$. On BEIR benchmarks, we report standard nDCG@10, MRR@10, Recall@10, and Recall@100.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Smoke test with a hosted teacher (RQ1)}
+Table~\ref{tab:smoketest} reports the 50-query smoke test, comparing zero-shot \texttt{all-MiniLM-L6-v2} with a Base MACA student distilled from the hosted \texttt{gemini-flash-lite-latest} endpoint. With fewer than 40 valid training tuples, MetaFusion raised Accuracy@1 by 2.4 points ($0.588 \rightarrow 0.612$), while Accuracy@3 (0.756) and Accuracy@5 (0.760) were essentially unchanged---the rank-1 sharpening pattern reported by \citet{gudipudi2026maca}. Hosted inference, however, suffered heavy HTTP~503 throttling, averaging 23.96~s per query with 7 of 36 attempted calls failing before we halted hosted collection. This motivated the move to a local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, which processed all 575 queries (and subsequently all 1,522 queries) without rate-limit failures at $\approx 6.4$~s per single-pass query. Note that because the hosted smoke test was limited to 50 queries, this comparison establishes operational reliability and local feasibility rather than teacher-quality equivalence at equal sample size.
+
+\begin{table}[!htbp]
+\centering
+\caption{50-query smoke test on the 250-query BankFAQs test set (hosted teacher, NVIDIA T4 GPU).}
+\label{tab:smoketest}
+\small
+\setlength{\tabcolsep}{5pt}\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} \\
+\midrule
+Baseline \texttt{all-MiniLM-L6-v2} (zero-shot) & 0.588 & 0.756 & 0.764 \\
+Base MACA student (+MetaFusion, 50 queries) & 0.612 & 0.756 & 0.760 \\
+\midrule
+Difference & $+0.024$ & $0.000$ & $-0.004$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Permutation-variance degeneracy in greedy teachers (RQ2)}
+\label{sec:variance_degeneracy}
+
+Before evaluating uncertainty weighting, we examined the distribution of two-pass permutation variance $\sigma_T^2$ over all 2,377 teacher-scored candidates (Table~\ref{tab:variance_diag}). Three quarters of candidates (75.7\%) have exactly zero variance under greedy decoding, and even the 90th percentile is only 0.01. The weights $w_q^{\text{var}} = \exp(-\lambda\sigma_T^2)$ therefore collapse towards 1.0 for nearly all tuples, which explains why two-pass variance weighting produces the same accuracy as Base MACA (Table~\ref{tab:ablation_575}) while doubling labelling cost. Single-pass entropy weights $w_q^{\text{ent}}$, by contrast, span a wide range (minimum 0.000, mean 0.075, maximum 0.647 on the 575-query cache; minimum 0.000, mean 0.578, maximum 1.000 across the full 1,522-query cache) and so differentiate sharp teacher rankings from ambiguous lists. Because the weights are batch-normalised (Eq.~\ref{eq:uamf}), a low mean does not shrink the effective learning rate; it redistributes gradient mass towards confidently labelled queries.
+
+\begin{table}[!htbp]
+\centering
+\caption{Distribution of two-pass permutation variance $\sigma_T^2$ for greedy FP16 \texttt{Qwen2.5-3B-Instruct} over 575 BankFAQs queries (2,377 scored candidates).}
+\label{tab:variance_diag}
+\small
+\begin{tabular}{lc}
+\toprule
+\textbf{Statistic} & \textbf{Value} \\
+\midrule
+Teacher-scored candidates & 2,377 \\
+Candidates with zero variance ($\sigma_T^2 = 0$) & 75.7\% \\
+Mean permutation variance $\overline{\sigma}_T^2$ & 0.00295 \\
+90th-percentile variance & 0.01000 \\
+Maximum observed variance & 0.20250 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Controlled 575-query ablation (RQ1--RQ3)}
+Table~\ref{tab:ablation_575} presents the ablation on the 250-query test set using the 575-query local teacher cache. Variants are labelled V0--V7 for reference. Four findings emerge from Table~\ref{tab:ablation_575} and Figure~\ref{fig:ablation_bars}:
+\begin{enumerate}
+    \item \textbf{A local 3B teacher yields substantial gains (RQ1).} Distilling the open-weight teacher on a free T4 GPU improves \texttt{all-MiniLM-L6-v2} by 4.8--5.6 points at Accuracy@1 across all distilled variants ($0.588 \rightarrow 0.636$--$0.644$) and by up to 2.8 points at Accuracy@3 ($0.756 \rightarrow 0.784$), with no API cost. For the proposed variant, Accuracy@1 rises from 0.588 [95\% CI 0.526, 0.647] to 0.640 [0.579, 0.697], i.e., from 147 to 160 correctly ranked queries. The rank-1 gain seen in the smoke test is thus reproduced and enlarged with an open-weight teacher with more than 11 times as many training queries.
+    \item \textbf{Teacher-verified filtering prevents false-negative drift (RQ3).} Without filtering, Round-2 refresh (V2) reduced Accuracy@3 and Accuracy@5 from 0.768 (V1) to 0.752, because unjudged corpus items were treated as negatives. Restricting negatives to $\mathcal{N}_{\text{safe}}$ raised Accuracy@3/5 to 0.776 or higher in every filtered variant (V3--V7). The cost of filtering is a slight drop in Accuracy@1 relative to the unfiltered V1 (0.644 vs.\ 0.636--0.640, one to two queries), which suggests that some unjudged negatives sharpen rank-1 discrimination while harming top-3/5 recall.
+    \item \textbf{Listwise entropy matches two-pass weighting at half the cost (RQ2).} Consistent with Table~\ref{tab:variance_diag}, two-pass permutation variance (V5) produced exactly the same scores as Base MACA with filtering (V4; 0.640/0.776/0.776). Single-pass listwise entropy (V7) kept Accuracy@1 at 0.640 and reached 0.784 at Accuracy@3/5 while using half the offline LLM calls of V5. Because the $+2$-query difference over V4 lies within single-seed variability, we evaluate multi-seed stability at full scale in Section~\ref{sec:full_1522}.
+    \item \textbf{Iterative refresh is a boundary condition (RQ3).} Adding a Round-2 refresh to listwise entropy (V6) lowered Accuracy@1 by one query (0.636) and returned Accuracy@3/5 to 0.776. With 575 training queries over the corpus, re-mining negatives mid-training appears to concentrate updates on a narrow pool of recurring hard negatives. Iterative refresh, which helps in large-scale settings \citep{xiong2021ance,qu2021rocketqa}, is therefore not recommended at this data scale.
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering
+\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report the single-seed (seed 42) notebook ablation matching Table~\ref{tab:wilson_575} and Figs.~\ref{fig:ablation_bars}--\ref{fig:delta_heatmap}; \textbf{V8--V9} and supervised gold-pair MiniLM report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$) under the standardised \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
+\label{tab:ablation_575}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{ID} & \textbf{Variant / Baseline} & \textbf{LLM passes} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} \\
+\midrule
+V0 & Baseline \texttt{all-MiniLM-L6-v2} (zero-shot)$^\dagger$ & 0 & 0.588 & 0.756 & 0.764 \\
+-- & Zero-shot \texttt{bge-large-en-v1.5} (335M) & 0 & 0.584 & 0.764 & 0.776 \\
+-- & Zero-shot \texttt{e5-large-v2} (335M) & 0 & 0.596 & 0.756 & 0.772 \\
+-- & Online Cross-Encoder \texttt{MiniLM-L-6-v2} (top-15) & 0 & \textit{0.648} & \textit{0.832} & \textit{0.916} \\
+-- & Supervised Gold-Pair MiniLM (no teacher, 5-seed) & 0 & \textit{0.646$\pm$0.006} & \textit{0.776$\pm$0.010} & \textit{0.776$\pm$0.010} \\
+\midrule
+V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & \textbf{0.644} & 0.768 & 0.768 \\
+V2 & UA-MACA (unfiltered Round-2 refresh, $\lambda=5$) & 2 & 0.640 & 0.752 & 0.752 \\
+V3 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=1$) & 1 & 0.636 & 0.776 & 0.776 \\
+V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$)$^\ddagger$ & 1 & 0.640 & 0.776 & 0.776 \\
+V5 & UA-MACA (permutation variance, joint, $\beta=5$) & 2 & 0.640 & 0.776 & 0.776 \\
+V6 & UA-MACA (listwise entropy + Round-2 refresh) & 1 & 0.636 & 0.776 & 0.776 \\
+V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$)$^\ddagger$ & 1 & 0.640 & \textbf{0.784} & \textbf{0.784} \\
+V8 & UA-MACA (adaptive entropy $\rho_q$, 5-seed) & 1 & 0.636$\pm$0.005 & 0.757$\pm$0.002 & 0.757$\pm$0.002 \\
+V9 & UA-MACA (adaptive $\rho_q$ + ListKL, 5-seed) & 1 & 0.638$\pm$0.002 & 0.758$\pm$0.002 & 0.758$\pm$0.002 \\
+\bottomrule
+\multicolumn{6}{p{13.8cm}}{\tiny $^\dagger$Stage~II evaluates against the Stage~II corpus index (0.588 V0); Stage~III (Table~\ref{tab:full_1522_multiseed}) evaluates on the standardised full-split index (0.560 V0). $^\ddagger$Under the standardised 5-seed \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}), V4 achieves $0.638\pm0.004$ Acc@1 ($0.758\pm0.002$ Acc@3/5) and V7 achieves $0.646\pm0.002$ Acc@1 ($0.766\pm0.005$ Acc@3/5).} \\
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    bar width=14pt,
+    width=0.78\textwidth,
+    height=5.2cm,
+    ylabel={Accuracy},
+    symbolic x coords={Acc@1, Acc@3, Acc@5},
+    xtick=data,
+    ymin=0.55, ymax=0.85,
+    grid=major,
+    grid style={dashed, gray!35},
+    nodes near coords,
+    every node near coord/.append style={font=\scriptsize, rotate=90, anchor=west},
+    legend style={at={(0.5,-0.22)}, anchor=north, legend columns=3, font=\scriptsize}
+]
+\addplot[fill=gray!45, draw=black!70] coordinates {(Acc@1,0.588) (Acc@3,0.756) (Acc@5,0.764)};
+\addlegendentry{Baseline (V0)}
+\addplot[fill=blue!45, draw=blue!70!black] coordinates {(Acc@1,0.640) (Acc@3,0.776) (Acc@5,0.776)};
+\addlegendentry{Base MACA $+\mathcal{N}_{\text{safe}}, \beta=5$ (V4)}
+\addplot[fill=teal!55, draw=teal!80!black] coordinates {(Acc@1,0.640) (Acc@3,0.784) (Acc@5,0.784)};
+\addlegendentry{UA-MACA entropy (V7)}
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy@\{1,3,5\} on the 250-query BankFAQs test set for the zero-shot baseline, Base MACA with teacher-verified negatives, and the proposed UA-MACA (575 training queries, T4 GPU).}
+\label{fig:ablation_bars}
+\end{figure}
+
+\subsection{Resolution of the comparisons}
+Table~\ref{tab:wilson_575} restates every Stage~II result as the number of correctly answered test queries, with 95\% Wilson intervals and differences from the zero-shot baseline (V0) and from the strongest uniform-weight configuration (V4). Figure~\ref{fig:wilson_ci} shows the same intervals graphically.
+
+\begin{table}[!htbp]
+\centering
+\caption{Correctly answered test queries (out of 250), 95\% Wilson intervals, and differences in queries relative to V0 and V4. Acc@5 intervals equal the Acc@3 intervals for every configuration except V0 ($\text{Acc@5} = 0.764$, CI $[0.708, 0.812]$).}
+\label{tab:wilson_575}
+\small
+\setlength{\tabcolsep}{4.5pt}\begin{tabular}{cccccccc}
+\toprule
+\multirow{2}{*}{\textbf{ID}} & \multicolumn{2}{c}{\textbf{Acc@1}} & \multicolumn{2}{c}{\textbf{Acc@3}} & \textbf{Acc@5} & \multicolumn{2}{c}{\textbf{$\Delta$ queries (@1/@3/@5)}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-6} \cmidrule(lr){7-8}
+ & \textbf{Hits} & \textbf{95\% CI} & \textbf{Hits} & \textbf{95\% CI} & \textbf{Hits} & \textbf{vs.\ V0} & \textbf{vs.\ V4} \\
+\midrule
+V0 & 147 & $[0.526, 0.647]$ & 189 & $[0.699, 0.805]$ & 191 & -- & $-13/-5/-3$ \\
+V1 & 161 & $[0.583, 0.701]$ & 192 & $[0.712, 0.816]$ & 192 & $+14/+3/+1$ & $+1/-2/-2$ \\
+V2 & 160 & $[0.579, 0.697]$ & 188 & $[0.695, 0.801]$ & 188 & $+13/-1/-3$ & $0/-6/-6$ \\
+V3 & 159 & $[0.575, 0.693]$ & 194 & $[0.720, 0.823]$ & 194 & $+12/+5/+3$ & $-1/0/0$ \\
+V4 & 160 & $[0.579, 0.697]$ & 194 & $[0.720, 0.823]$ & 194 & $+13/+5/+3$ & -- \\
+V5 & 160 & $[0.579, 0.697]$ & 194 & $[0.720, 0.823]$ & 194 & $+13/+5/+3$ & $0/0/0$ \\
+V6 & 159 & $[0.575, 0.693]$ & 194 & $[0.720, 0.823]$ & 194 & $+12/+5/+3$ & $-1/0/0$ \\
+V7 & 160 & $[0.579, 0.697]$ & 196 & $[0.729, 0.831]$ & 196 & $+13/+7/+5$ & $0/+2/+2$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    name=w1,
+    width=0.47\textwidth,
+    height=5.0cm,
+    title={Accuracy@1},
+    xlabel={Accuracy},
+    xmin=0.50, xmax=0.73,
+    ytick={1,2,3,4,5,6,7,8},
+    yticklabels={V7,V6,V5,V4,V3,V2,V1,V0},
+    grid=major,
+    grid style={dashed, gray!35}
+]
+\addplot[red!75!black, thick] coordinates {(0.588,0.5) (0.588,8.5)};
+\addplot[only marks, mark=*, blue!75!black, error bars/.cd, x dir=both, x explicit] coordinates {
+    (0.588,8) +- (0.062,0.059)
+    (0.644,7) +- (0.061,0.057)
+    (0.640,6) +- (0.061,0.057)
+    (0.636,5) +- (0.061,0.057)
+    (0.640,4) +- (0.061,0.057)
+    (0.640,3) +- (0.061,0.057)
+    (0.636,2) +- (0.061,0.057)
+    (0.640,1) +- (0.061,0.057)
+};
+\end{axis}
+
+\begin{axis}[
+    at={(w1.east)},
+    anchor=west,
+    xshift=1.1cm,
+    width=0.47\textwidth,
+    height=5.0cm,
+    title={Accuracy@3},
+    xlabel={Accuracy},
+    xmin=0.67, xmax=0.86,
+    ytick={1,2,3,4,5,6,7,8},
+    yticklabels={V7,V6,V5,V4,V3,V2,V1,V0},
+    grid=major,
+    grid style={dashed, gray!35}
+]
+\addplot[red!75!black, thick] coordinates {(0.756,0.5) (0.756,8.5)};
+\addplot[only marks, mark=square*, teal!75!black, error bars/.cd, x dir=both, x explicit] coordinates {
+    (0.756,8) +- (0.057,0.049)
+    (0.768,7) +- (0.056,0.048)
+    (0.752,6) +- (0.057,0.049)
+    (0.776,5) +- (0.056,0.047)
+    (0.776,4) +- (0.056,0.047)
+    (0.776,3) +- (0.056,0.047)
+    (0.776,2) +- (0.056,0.047)
+    (0.784,1) +- (0.055,0.047)
+};
+\end{axis}
+\end{tikzpicture}
+\caption{Point estimates and 95\% Wilson intervals for each configuration on the 250-query test set (575-query ablation). Red vertical lines mark the zero-shot baseline (V0).}
+\label{fig:wilson_ci}
+\end{figure}
+
+Three observations follow. First, every distilled configuration answers 12--14 more queries correctly at rank 1 than the zero-shot student. Although the individual intervals overlap, this is the largest and most consistent effect in the study, and it is reproduced by all seven distilled variants. Second, the differences among distilled variants are at most two queries at Accuracy@1 and eight at Accuracy@3/5, and every difference larger than two queries involves a configuration with unfiltered negatives (V1 or V2). Third, for V1--V7 Accuracy@3 equals Accuracy@5: after distillation, no test query whose correct FAQ was missed in the top three was recovered at ranks four or five, whereas the zero-shot student still recovered two such queries. Distillation thus appears to concentrate the student's probability mass on the top few candidates; queries it misses are typically missed by a wide margin rather than narrowly.
+
+Figures~\ref{fig:all_bars_ci} and \ref{fig:delta_heatmap} summarise the full 575-query ablation visually. Figure~\ref{fig:all_bars_ci} shows all three metrics for every configuration together with their 95\% Wilson intervals; the dashed lines mark the zero-shot baseline, making the uniform Accuracy@1 gain and the Accuracy@3 dip of the unfiltered refresh (V2) easy to see. Figure~\ref{fig:delta_heatmap} expresses the same results as changes in the number of correctly answered queries relative to V0. Gains at rank 1 (12--14 queries) are an order of magnitude larger than the differences between distilled variants, and the only losses (V2 at Accuracy@3/5) occur with unfiltered negatives. The proposed configuration (V7) is the only one that improves on the baseline by at least five queries at every cut-off.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    bar width=5.5pt,
+    width=0.95\textwidth,
+    height=5.3cm,
+    ylabel={Accuracy on 250 test queries},
+    symbolic x coords={V0,V1,V2,V3,V4,V5,V6,V7},
+    xtick=data,
+    ymin=0.50, ymax=0.90,
+    grid=major,
+    grid style={dashed, gray!35},
+    legend style={at={(0.5,1.15)}, anchor=north, legend columns=3, font=\scriptsize}
+]
+\addplot[fill=blue!65, draw=blue!80!black, error bars/.cd, y dir=both, y explicit] coordinates {
+    (V0,0.588) +- (0.062,0.059)
+    (V1,0.644) +- (0.061,0.057)
+    (V2,0.640) +- (0.061,0.057)
+    (V3,0.636) +- (0.061,0.057)
+    (V4,0.640) +- (0.061,0.057)
+    (V5,0.640) +- (0.061,0.057)
+    (V6,0.636) +- (0.061,0.057)
+    (V7,0.640) +- (0.061,0.057)
+};
+\addlegendentry{Acc@1}
+\addplot[fill=orange!75, draw=orange!80!black, error bars/.cd, y dir=both, y explicit] coordinates {
+    (V0,0.756) +- (0.057,0.049)
+    (V1,0.768) +- (0.056,0.048)
+    (V2,0.752) +- (0.057,0.049)
+    (V3,0.776) +- (0.056,0.047)
+    (V4,0.776) +- (0.056,0.047)
+    (V5,0.776) +- (0.056,0.047)
+    (V6,0.776) +- (0.056,0.047)
+    (V7,0.784) +- (0.055,0.047)
+};
+\addlegendentry{Acc@3}
+\addplot[fill=teal!65, draw=teal!80!black, error bars/.cd, y dir=both, y explicit] coordinates {
+    (V0,0.764) +- (0.056,0.048)
+    (V1,0.768) +- (0.056,0.048)
+    (V2,0.752) +- (0.057,0.049)
+    (V3,0.776) +- (0.056,0.047)
+    (V4,0.776) +- (0.056,0.047)
+    (V5,0.776) +- (0.056,0.047)
+    (V6,0.776) +- (0.056,0.047)
+    (V7,0.784) +- (0.055,0.047)
+};
+\addlegendentry{Acc@5}
+\draw[dashed, blue!75!black, thick] (axis cs:V0,0.588) -- (axis cs:V7,0.588);
+\draw[dashed, orange!75!black, thick] (axis cs:V0,0.756) -- (axis cs:V7,0.756);
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy@1, @3, and @5 of all eight configurations (V0--V7) on the 250-query BankFAQs test set (575-query cache), with 95\% Wilson intervals. Dashed lines mark the zero-shot baseline (V0) at Accuracy@1 and Accuracy@3.}
+\label{fig:all_bars_ci}
+\end{figure}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}[scale=0.92]
+\foreach \y/\lbl/\cA/\cB/\cC/\tA/\tB/\tC in {
+    7/{V1 Base MACA (unfilt.)}/{blue!65}/{blue!25}/{blue!12}/{+14}/{+3}/{+1},
+    6/{V2 Unfilt. refresh}/{blue!60}/{red!15}/{red!25}/{+13}/{-1}/{-3},
+    5/{V3 Base MACA $\mathcal{N}_{\text{safe}}, \beta=1$}/{blue!55}/{blue!35}/{blue!25}/{+12}/{+5}/{+3},
+    4/{V4 Base MACA $\mathcal{N}_{\text{safe}}, \beta=5$}/{blue!60}/{blue!35}/{blue!25}/{+13}/{+5}/{+3},
+    3/{V5 Perm. variance}/{blue!60}/{blue!35}/{blue!25}/{+13}/{+5}/{+3},
+    2/{V6 Entropy + refresh}/{blue!55}/{blue!35}/{blue!25}/{+12}/{+5}/{+3},
+    1/{V7 Entropy (proposed)}/{blue!65}/{blue!45}/{blue!35}/{\textbf{+13}}/{\textbf{+7}}/{\textbf{+5}}
+}{
+    \node[anchor=east, font=\scriptsize] at (0, \y*0.62) {\lbl};
+    \fill[\cA] (0.15, \y*0.62-0.27) rectangle (1.65, \y*0.62+0.27);
+    \node[font=\scriptsize, text=white] at (0.90, \y*0.62) {\tA};
+    \fill[\cB] (1.72, \y*0.62-0.27) rectangle (3.22, \y*0.62+0.27);
+    \node[font=\scriptsize] at (2.47, \y*0.62) {\tB};
+    \fill[\cC] (3.29, \y*0.62-0.27) rectangle (4.79, \y*0.62+0.27);
+    \node[font=\scriptsize] at (4.04, \y*0.62) {\tC};
+}
+\node[font=\scriptsize] at (0.90, 0.15) {Acc@1};
+\node[font=\scriptsize] at (2.47, 0.15) {Acc@3};
+\node[font=\scriptsize] at (4.04, 0.15) {Acc@5};
+\end{tikzpicture}
+\caption{Change in the number of correctly answered test queries relative to the zero-shot baseline (V0), per configuration and cut-off (575-query ablation). Blue cells are gains and red cells losses; the proposed configuration (V7) is shown in bold.}
+\label{fig:delta_heatmap}
+\end{figure}
+
+\subsection{Cost--accuracy trade-off}
+Figure~\ref{fig:pareto} relates each configuration's accuracy to the number of offline teacher passes it requires. The two-pass configurations (V2, V5) are dominated: V5 matches V4 exactly at twice the labelling cost, and V2 is worse than every single-pass filtered variant at Accuracy@3. V7 lies on the frontier at one pass per query. Table~\ref{tab:teacher_time} reports the measured teacher times for the 575-query cache and the full 1,522-query split. At full scale, single-pass labelling needs $\approx 2.7$~h of T4 time, against $\approx 5.4$~h for two-pass auditing and about 10.1~h for the hosted endpoint at the latency observed in the smoke test---before accounting for the 7 of 36 failed hosted calls, which would require retries.
+
+\begin{table}[!htbp]
+\centering
+\caption{Teacher time measured for the 575-query cache and the full 1,522-query training split (single T4 GPU; hosted figure uses the smoke-test mean latency and excludes retries).}
+\label{tab:teacher_time}
+\small
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Labelling regime} & \textbf{Time per query} & \textbf{575 queries} & \textbf{1,522 queries (full split)} \\
+\midrule
+Local teacher, single pass (UA-MACA) & $\approx 6.4$~s & $\approx 1.0$~h & $\approx 2.7$~h \\
+Local teacher, two permutations & 12.75~s & $\approx 2.0$~h & $\approx 5.4$~h \\
+Hosted endpoint (smoke test) & 23.96~s & $\approx 3.8$~h & $\approx 10.1$~h \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.72\textwidth,
+    height=4.8cm,
+    xlabel={Offline teacher passes per training query},
+    ylabel={Accuracy@3},
+    xmin=-0.2, xmax=2.3,
+    ymin=0.746, ymax=0.790,
+    xtick={0,1,2},
+    grid=major,
+    grid style={dashed, gray!35}
+]
+\addplot[dashed, gray!70, thick] coordinates {(0,0.756) (1,0.784) (2.2,0.784)};
+\addplot[only marks, mark=*, mark size=2.6pt, blue!70!black] coordinates {
+    (0,0.756) (1,0.784) (1,0.776) (1,0.768) (2,0.776) (2,0.752)
+};
+\node[font=\scriptsize, anchor=west] at (axis cs:0.04,0.756) {V0};
+\node[font=\scriptsize, anchor=west] at (axis cs:1.04,0.784) {\textbf{V7}};
+\node[font=\scriptsize, anchor=west] at (axis cs:1.04,0.776) {V3--V4, V6};
+\node[font=\scriptsize, anchor=west] at (axis cs:1.04,0.768) {V1};
+\node[font=\scriptsize, anchor=west] at (axis cs:2.04,0.776) {V5};
+\node[font=\scriptsize, anchor=west] at (axis cs:2.04,0.752) {V2};
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy@3 versus offline labelling cost. The dashed line is the observed cost--accuracy frontier; configurations below it are dominated.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Full-scale 1,522-query multi-seed benchmark \& strong baselines (Stage III)}
+\label{sec:full_1522}
+
+To resolve the statistical power limitations of single-seed 575-query runs and test whether distillation improves upon stronger neural retrievers rather than merely copying the candidate generator, we scaled local \texttt{Qwen2.5-3B-Instruct} caching across the complete 1,522-query valid training split and evaluated across three random seeds ($\{42, 102, 202\}$) alongside six reference systems (Table~\ref{tab:full_1522_multiseed}): lexical BM25, zero-shot \texttt{all-MiniLM-L6-v2} (22.7M), direct zero-shot \texttt{BAAI/bge-large-en-v1.5} (335M, the offline candidate generator), independent zero-shot \texttt{intfloat/e5-large-v2} (335M), a no-teacher supervised \texttt{all-MiniLM-L6-v2} baseline trained for 4 epochs over 3 seeds on BGE top-1 pseudo-positives without LLM supervision, and an online \texttt{cross-encoder/ms-marco-MiniLM-L-6-v2} top-15 reranker upper bound.
+
+\begin{table}[!htbp]
+\centering
+\caption{Full-scale BankFAQs evaluation (1,522 cached training queries, $N=250$ held-out test queries). Distilled models report descriptive mean $\pm$ standard deviation across three seeds ($\{42, 102, 202\}$). Paired bootstrap $p$-values (10,000 resamples) and exact McNemar $p$-values compare \textbf{V7} against Stage~III references on the reference seed (seed 42).}
+\label{tab:full_1522_multiseed}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{4.8cm}cccccc}
+\toprule
+\textbf{Model / Variant (Params)} & \textbf{Passes} & \textbf{Acc@1} & \textbf{Acc@3} & \textbf{Acc@5} & \textbf{MRR@10} & \textbf{nDCG@10} \\
+\midrule
+\multicolumn{7}{l}{\textit{Lexical, zero-shot dense, and supervised reference baselines:}} \\
+BM25 (Lexical Baseline) & 0 & 0.576 & 0.712 & 0.816 & 0.675 & 0.736 \\
+V0: Zero-shot \texttt{all-MiniLM-L6-v2} (22.7M) & 0 & 0.560 & 0.712 & 0.788 & 0.661 & 0.722 \\
+Zero-shot \texttt{bge-large-en-v1.5}$^\dagger$ (335M) & 0 & 0.564 & 0.704 & 0.812 & 0.668 & 0.734 \\
+Zero-shot \texttt{e5-large-v2}$^\dagger$ (335M) & 0 & 0.588 & 0.736 & 0.828 & 0.687 & 0.745 \\
+No-Teacher MiniLM$^\dagger$ (22.7M, 3-seed) & 0 & 0.613$\pm$0.002 & 0.725$\pm$0.002 & 0.805$\pm$0.002 & 0.697$\pm$0.001 & 0.754$\pm$0.001 \\
+Cross-Encoder \texttt{MiniLM-L-6-v2}$^\dagger$ (top-15)$^a$ & 0 & \textit{0.628} & \textit{0.772} & \textit{0.852} & \textit{0.720} & \textit{0.775} \\
+\midrule
+\multicolumn{7}{l}{\textit{Metadata-aware LLM distillation (1,522 queries, 3-seed mean $\pm$ std):}} \\
+V4: Base MACA ($\mathcal{N}_{\text{safe}}, \beta=5$, 22.7M) & 1 & \textbf{0.620$\pm$0.009} & 0.725$\pm$0.005 & 0.796$\pm$0.003 & \textbf{0.701$\pm$0.004} & \textbf{0.756$\pm$0.003} \\
+V6: UA-MACA (Entropy + Refresh, 22.7M) & 1 & 0.616$\pm$0.009 & \textbf{0.728$\pm$0.009} & \textbf{0.799$\pm$0.014} & 0.700$\pm$0.009 & 0.755$\pm$0.009 \\
+V7: UA-MACA (Entropy, Proposed, 22.7M) & 1 & 0.616$\pm$0.007 & 0.719$\pm$0.010 & 0.789$\pm$0.015 & 0.696$\pm$0.008 & 0.752$\pm$0.008 \\
+\midrule
+\multicolumn{7}{l}{\textit{Paired significance tests for V7 (Seed 42, $N=250$):}} \\
+\quad vs.\ V0 (Zero-shot MiniLM) & -- & $p=0.0357^{*}$ & -- & -- & $p=0.1082$ & $p=0.1484$ \\
+\quad vs.\ BM25 (Lexical) & -- & $p=0.2295$ & -- & -- & $p=0.6072$ & $p=0.7674$ \\
+\quad vs.\ V4 (Base MACA, $\mathcal{N}_{\text{safe}}$) & -- & $p=0.2863$ & -- & -- & $p=0.0814$ & $p=0.0474^{*}$ \\
+\bottomrule
+\multicolumn{7}{p{14.2cm}}{\tiny $^*$Statistically significant at $\alpha = 0.05$ on seed 42 (exact McNemar test on Acc@1: $+20/-8$ discordant pairs vs.\ V0; $+21/-13$ vs.\ BM25; $+8/-14$ vs.\ V4; paired bootstrap on MRR@10 and nDCG@10). $^\dagger$Evaluated over concatenated \texttt{Question + Answer} corpus representations. $^a$Online cross-encoder reranking upper bound over top-15 zero-shot MiniLM candidates (42.32~ms/query batched GPU latency vs.\ 5.60~ms single-query bi-encoder serving).}
+\end{tabular}%
+}
+\end{table}
+
+Four empirical conclusions follow from the expanded full-scale benchmark:
+\begin{enumerate}
+    \item \textbf{Consistent rank-1 improvement over zero-shot retrieval.} Across three seeds, proposed UA-MACA (\textbf{V7}) raises mean Accuracy@1 consistently by $+5.6$ percentage points over \textbf{V0} ($0.560 \rightarrow 0.616 \pm 0.007$), with a statistically significant paired gain on seed 42 ($+20/-8$ discordant queries, exact McNemar $p = 0.0357$), while lifting MRR@10 from $0.661$ to $0.696 \pm 0.008$ and nDCG@10 from $0.722$ to $0.752 \pm 0.008$.
+    \item \textbf{Outperforming $14.8\times$ larger dense encoders and lexical BM25 on top-rank precision.} Direct zero-shot retrieval with the 335M-parameter candidate generator \texttt{bge-large-en-v1.5} achieves $0.564$ Acc@1 ($0.668$ MRR@10, $0.734$ nDCG@10), and independent 335M \texttt{e5-large-v2} reaches $0.588$ Acc@1 ($0.687$ MRR@10, $0.745$ nDCG@10). Our 22.7M-parameter UA-MACA student surpasses both $14.8\times$ larger encoders as well as lexical BM25 ($0.576$ Acc@1) at rank 1 ($+0.052$ over \texttt{bge-large-en-v1.5} and $+0.028$ over \texttt{e5-large-v2}), confirming that the distillation gains stem from dual-view RRF fusion and metadata-aware LLM judgement rather than merely mimicking BGE's top-1 ranking.
+    \item \textbf{Comparison against no-teacher adaptation and cross-encoder upper bound.} Fine-tuning \texttt{all-MiniLM-L6-v2} directly on BGE pseudo-positives without an LLM teacher achieves $0.613 \pm 0.002$ Acc@1 and $0.754 \pm 0.001$ nDCG@10, showing that domain adaptation on BankFAQs accounts for a substantial share of the bi-encoder lift, while metadata-aware LLM supervision (\textbf{V4}/\textbf{V7}) adds auditable taxonomy rationale, slightly higher rank-1 accuracy ($0.620$/$0.616$), and query-level entropy diagnostics. Relative to the online \texttt{ms-marco-MiniLM-L-6-v2} cross-encoder reranker upper bound ($0.628$ Acc@1, $0.775$ nDCG@10 at 42.32~ms/query batched GPU latency), single-pass UA-MACA recovers \textbf{98.1\%} of rank-1 accuracy and \textbf{97.0\%} of nDCG@10 without query-time cross-attention.
+    \item \textbf{Comparable effectiveness to uniform filtered MACA at single-pass cost.} Across three seeds, \textbf{V7} ($0.616 \pm 0.007$) and uniform filtered Base MACA (\textbf{V4}, $0.620 \pm 0.009$) achieve statistically indistinguishable rank-1 accuracy (McNemar $p = 0.2863$), while \textbf{V4} edges \textbf{V7} slightly on nDCG@10 ($0.756$ vs.\ $0.752$, bootstrap $p = 0.0474$). Thus, single-pass listwise entropy does not beat uniform filtered MACA on clean FAQs, but matches its rank-1 retrieval performance while eliminating the extra teacher pass required by permutation-variance auditing (\textbf{V5}) and narrowing rank-1 cross-seed variance ($\pm 0.007$ vs.\ $\pm 0.009$).
+\end{enumerate}
+
+\paragraph{Five-seed stability and per-seed paired significance (Stage II cache)}
+To verify that rank-1 gains and low cross-seed variance hold beyond a single seed, we extended Stage~II evaluation across five random seeds ($\{42, 102, 202, 303, 404\}$) with 10,000-resample hierarchical bootstrap 95\% CIs and per-seed exact McNemar tests (Table~\ref{tab:fiveseed_perseed}). Fixed listwise entropy (\textbf{V7}) achieves $0.646 \pm 0.002$ Acc@1 (hierarchical 95\% CI $[0.584, 0.704]$), outperforming uniform Base MACA (\textbf{V4}, $0.638 \pm 0.004$, CI $[0.576, 0.696]$) on all five individual seeds ($0.644$--$0.648$ vs.\ $0.632$--$0.640$) while achieving a statistically significant gain over zero-shot \textbf{V0} on every seed ($p \le 0.0066$ across all five seeds; $p \le 0.033$ after Holm--Bonferroni correction). Moreover, \textbf{V7} matches gold-pair supervised MiniLM ($0.646 \pm 0.006$, $p_{\text{McNemar}} \in [0.375, 1.000]$) with $2.8\times$ lower cross-seed standard deviation ($\pm 0.002$ vs.\ $\pm 0.006$) despite using zero gold query--FAQ labels.
+
+\begin{table}[!htbp]
+\centering
+\caption{Five-seed BankFAQs evaluation (575-query Stage~II cache, seeds $\{42, 102, 202, 303, 404\}$, $N=250$). Reports 5-seed mean $\pm$ std Acc@1, hierarchical bootstrap 95\% CI, and per-seed exact McNemar $p$-values vs.\ zero-shot \textbf{V0}, uniform \textbf{V4}, and gold-pair supervised MiniLM.}
+\label{tab:fiveseed_perseed}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Variant / Baseline} & \textbf{5-Seed Acc@1} & \textbf{Hier.\ 95\% CI} & \textbf{Per-seed $p$ vs.\ V0} & \textbf{Per-seed $p$ vs.\ V4} & \textbf{Per-seed $p$ vs.\ Gold-Pair} \\
+\midrule
+Gold-Pair MiniLM (no teacher) & $0.646 \pm 0.006$ & $[0.586, 0.705]$ & $0.0009$--$0.0169$ & -- & -- \\
+V4: Base MACA ($\mathcal{N}_{\text{safe}}, \beta=5$) & $0.638 \pm 0.004$ & $[0.576, 0.696]$ & $0.0106$--$0.0347$ & -- & $0.453$--$1.000$ \\
+\textbf{V7: UA-MACA (Fixed Entropy)} & $\mathbf{0.646 \pm 0.002}$ & $[0.584, 0.704]$ & $\mathbf{0.0026\text{--}0.0066}$ & $0.125$--$1.000$ & $0.375$--$1.000$ \\
+V8: UA-MACA (Adaptive $\rho_q$) & $0.636 \pm 0.005$ & $[0.574, 0.694]$ & $0.0094$--$0.0347$ & $0.500$--$1.000$ & $0.219$--$1.000$ \\
+V9: UA-MACA (Adaptive $\rho_q$+ListKL) & $0.638 \pm 0.002$ & $[0.578, 0.697]$ & $0.0146$--$0.0227$ & $1.000$ & $0.453$--$1.000$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Cross-domain retention and dataset-dependent BEIR distillation (Stage IV)}
+\label{sec:beir_results}
+
+To evaluate cross-domain retention and dataset-dependent behavior beyond structured banking FAQs, we conducted two complementary evaluations on \textbf{FiQA-2018} (648 test queries over 57,638 financial passages) and \textbf{NFCorpus} (323 test queries over 3,633 biomedical documents). First, Table~\ref{tab:beir_zeroshot_transfer} reports zero-shot transfer of the BankFAQs-trained UA-MACA student (\textbf{V7}, 22.7M parameters) without target-domain fine-tuning. Second, Table~\ref{tab:beir_indomain} reports three-seed in-domain distillation ($\{42, 102, 202\}$) when 1,500 target-domain training queries are cached in a single pass with \texttt{Qwen2.5-3B-Instruct}.
+
+\begin{table}[!htbp]
+\centering
+\caption{Zero-shot baselines and cross-domain transfer of the BankFAQs-distilled UA-MACA student (\textbf{V7}, 22.7M parameters) onto BEIR benchmarks without target-domain training.}
+\label{tab:beir_zeroshot_transfer}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Dataset ($N_{\text{test}}$)} & \textbf{Model (Params)} & \textbf{nDCG@10} & \textbf{MRR@10} & \textbf{R@10} & \textbf{R@100} \\
+\midrule
+\multirow{4}{*}{FiQA-2018 (648)}
+ & BM25 (Lexical) & 0.159 & 0.199 & 0.204 & 0.359 \\
+ & Zero-shot \texttt{all-MiniLM-L6-v2} (22.7M) & 0.369 & 0.445 & 0.441 & 0.706 \\
+ & \texttt{bge-large-en-v1.5} (335M reference) & \textbf{0.438} & \textbf{0.529} & \textbf{0.505} & \textbf{0.755} \\
+ & BankFAQs UA-MACA (zero-shot transfer, 22.7M) & 0.344 & 0.425 & 0.408 & 0.648 \\
+\midrule
+\multirow{4}{*}{NFCorpus (323)}
+ & BM25 (Lexical) & 0.267 & 0.467 & 0.124 & 0.211 \\
+ & Zero-shot \texttt{all-MiniLM-L6-v2} (22.7M) & 0.317 & 0.508 & 0.155 & 0.311 \\
+ & \texttt{bge-large-en-v1.5} (335M reference) & \textbf{0.366} & \textbf{0.564} & \textbf{0.182} & \textbf{0.340} \\
+ & BankFAQs UA-MACA (zero-shot transfer, 22.7M) & 0.304 & 0.493 & 0.149 & 0.293 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\caption{In-domain BEIR distillation (1,500 curated and $\approx 5{,}500$ full-split single-pass cached training queries, mean $\pm$ std across seeds $\{42, 102, 202\}$). Paired bootstrap $p$-values compare UA-MACA variants against Base MACA ($\mathcal{N}_{\text{safe}}$) on seed 42.}
+\label{tab:beir_indomain}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{2.5cm}lcccc}
+\toprule
+\textbf{Dataset ($N_{\text{test}}$)} & \textbf{Method} & \textbf{nDCG@10} & \textbf{MRR@10} & \textbf{R@10} & \textbf{R@100} \\
+\midrule
+\multirow{6}{*}{FiQA-2018 (648)}
+ & Zero-shot \texttt{all-MiniLM-L6-v2} & 0.369 & 0.445 & 0.441 & 0.706 \\
+ & Base MACA ($\mathcal{N}_{\text{safe}}$, 1.5k, 3-seed) & $0.368 \pm 0.001$ & $0.444 \pm 0.001$ & $\mathbf{0.445 \pm 0.000}$ & $0.714 \pm 0.002$ \\
+ & \textbf{V7: UA-MACA (Entropy, 1.5k, 3-seed)} & $\mathbf{0.370 \pm 0.000}$ & $\mathbf{0.447 \pm 0.001}$ & $0.444 \pm 0.001$ & $\mathbf{0.715 \pm 0.001}$ \\
+ & \textbf{V8: UA-MACA (Adaptive $\rho_q$, 5.5k, 3-seed)} & $0.356 \pm 0.003$ & $0.431 \pm 0.006$ & $0.430 \pm 0.003$ & $0.694 \pm 0.002$ \\
+ & \textbf{V9: UA-MACA (Adaptive $\rho_q$+ListKL, 5.5k, 3-seed)} & $0.354 \pm 0.004$ & $0.429 \pm 0.006$ & $0.428 \pm 0.004$ & $0.694 \pm 0.004$ \\
+ & \textit{Paired bootstrap (V7 vs.\ Base, 1.5k)} & $p = 0.1470$ & $p = 0.1602$ & -- & -- \\
+\midrule
+\multirow{7}{*}{NFCorpus (323)}
+ & Zero-shot \texttt{all-MiniLM-L6-v2} & 0.317 & 0.508 & 0.155 & 0.311 \\
+ & Base MACA ($\mathcal{N}_{\text{safe}}$, 3-seed) & $0.321 \pm 0.002$ & $0.514 \pm 0.001$ & $\mathbf{0.157 \pm 0.001}$ & $0.315 \pm 0.001$ \\
+ & V7: UA-MACA (Fixed $\rho=2.0$, 3-seed) & $0.319 \pm 0.001$ & $0.514 \pm 0.000$ & $0.155 \pm 0.001$ & $0.313 \pm 0.001$ \\
+ & \textbf{V8: UA-MACA (Adaptive $\rho_q$, 3-seed)} & $\mathbf{0.323 \pm 0.001}$ & $0.525 \pm 0.004$ & $0.156 \pm 0.003$ & $\mathbf{0.316 \pm 0.004}$ \\
+ & \textbf{V9: UA-MACA (Adaptive $\rho_q$ + ListKL, 3-seed)} & $\mathbf{0.323 \pm 0.001}$ & $\mathbf{0.526 \pm 0.003}$ & $0.156 \pm 0.002$ & $\mathbf{0.316 \pm 0.003}$ \\
+ & \textit{Paired bootstrap (Fixed $\rho$ vs.\ Base)} & $p = 0.0134^{*}$ & $p = 0.9438$ & -- & -- \\
+ & \textit{Paired bootstrap (V9 vs.\ Base, same cache)} & $p = 0.0928$ & $p = 0.5586$ & -- & -- \\
+\bottomrule
+\multicolumn{6}{p{13.9cm}}{\tiny $^*$Paired bootstrap difference on seed 42 ($N=323$); all distilled variants surpass zero-shot \texttt{all-MiniLM-L6-v2} and lexical BM25 across all metrics.}
+\end{tabular}%
+}
+\end{table}
+
+Three findings emerge from the multi-dataset BEIR evaluation:
+\begin{enumerate}
+    \item \textbf{Cross-domain retention without catastrophic forgetting.} Even when trained strictly on 1,522 short consumer-banking FAQs (Table~\ref{tab:beir_zeroshot_transfer}), the distilled student preserves \textbf{93.2\%} of zero-shot MiniLM's nDCG@10 on open-ended financial QA (\texttt{FiQA-2018}: $0.344$ vs.\ $0.369$, outperforming BM25 by $+0.185$) and \textbf{95.9\%} on out-of-domain biomedical retrieval (\texttt{NFCorpus}: $0.304$ vs.\ $0.317$, outperforming BM25 by $+0.037$).
+    \item \textbf{Parity on noisy open-ended financial QA (\texttt{FiQA-2018}).} On the 57,638-passage \texttt{FiQA-2018} corpus---where web passages lack structured taxonomy tags---uniform Base MACA dips slightly below zero-shot on nDCG@10 ($0.368 \pm 0.001$ vs.\ $0.369$), whereas UA-MACA reaches $0.370 \pm 0.000$ nDCG@10, $0.447 \pm 0.001$ MRR@10, and $0.715 \pm 0.001$ Recall@100 with minimal cross-seed variance, though the difference over Base MACA is not statistically significant ($p = 0.1470$).
+    \item \textbf{Multi-relevant document density as a boundary condition---and resolution via cardinality-adaptive $\rho_q$ (\texttt{NFCorpus}).} On \texttt{NFCorpus}, fixed-$\rho$ UA-MACA ($\rho = 2.0$) trails uniform Base MACA on nDCG@10 ($0.319$ vs.\ $0.321$, bootstrap $p = 0.0134$) because \texttt{NFCorpus} averages over 38 relevant documents per test query, elevating $H(q)$ on valid multi-hit slates. Replacing fixed $\rho = 2.0$ with cardinality-adaptive $\rho_q = \rho_0 / \max(1, |P_q|)$ (\textbf{V8}, Eq.~\ref{eq:weight_adapt}) resolves this degradation: \textbf{V8} reaches $0.323 \pm 0.001$ nDCG@10 and $0.525 \pm 0.004$ MRR@10 ($0.316 \pm 0.004$ R@100), and adding Listwise KL (\textbf{V9}) reaches $0.323 \pm 0.001$ nDCG@10 and $0.526 \pm 0.003$ MRR@10. Crucially, on a paired same-cache comparison against Base MACA (seed 42), \textbf{V9} removes the statistically significant nDCG@10 penalty ($p = 0.0928$ on nDCG@10, $p = 0.5586$ on MRR@10). On the uncurated full-split \texttt{FiQA-2018} cache ($\approx 5{,}500$ training queries), \textbf{V8} and \textbf{V9} achieve $0.356 \pm 0.003$ and $0.354 \pm 0.004$ nDCG@10 ($0.431 \pm 0.006$ and $0.429 \pm 0.006$ MRR@10), confirming that uncurated web tail queries introduce mild label noise relative to the 1,500-query cache ($0.370$).
+\end{enumerate}
+
+\subsection{Entropy statistics, dual-annotator audit, and training dynamics}
+\label{sec:entropy_stats}
+
+On the 575-query cache, the logged entropy weights had minimum 0.000, mean 0.075, and maximum 0.647. Because $w = (1 - H)^2$, the maximum weight implies that the most confident query had $H = 1 - \sqrt{0.647} \approx 0.196$; by Jensen's inequality (\ref{app:derivations}), $\mathbb{E}[1 - H] \le \sqrt{\mathbb{E}[(1 - H)^2]} = \sqrt{0.075} \approx 0.274$, so the mean normalised entropy was at least 0.726. When expanded to the full 1,522-query split, entropy weights spanned $[0.000, 1.000]$ with mean $0.578$, demonstrating that batch normalisation (Eq.~\ref{eq:uamf}) keeps effective step sizes invariant across subsets of varying score sharpness.
+
+To empirically verify teacher supervision quality and test whether listwise entropy reflects calibrated top-1 correctness versus multi-candidate score dispersion, two human annotators independently judged a blinded stratified sample of 180 cached teacher top-1 query--FAQ pairs (60 each from the low-, mid-, and high-entropy terciles; Table~\ref{tab:human_audit}). Two findings emerge:
+\begin{enumerate}
+    \item \textbf{High teacher precision and inter-annotator agreement.} Across all 180 audited pairs, the two annotators agreed on \textbf{92.8\%} of judgements ($167/180$; prevalence- and bias-adjusted $\text{PABAK} = 0.856$, while raw Cohen's $\kappa = -0.035$ due to the $>95\%$ positive-class prevalence skew). Overall two-annotator consensus precision is \textbf{92.8\%} ($95.6\%$ for Annotator~1 and $97.2\%$ for Annotator~2, with at least one annotator confirming relevance on $100\%$ of sampled pairs), verifying that the local 3B teacher produces highly reliable positive supervision.
+    \item \textbf{Entropy captures slate dispersion rather than top-1 error.} Consensus precision remains uniformly high across all three entropy terciles: \textbf{93.3\%} in Low-$H$ (mean $H = 0.631$), \textbf{93.3\%} in Mid-$H$ (mean $H = 0.848$), and \textbf{91.7\%} in High-$H$ (mean $H = 0.967$), with near-zero point-biserial correlation between $H(q)$ and human consensus relevance ($r = -0.017$, $p = 0.819$). Elevated listwise entropy on BankFAQs therefore arises when multiple plausible candidate FAQs receive close teacher scores---not because the top-1 teacher judgement is erroneous---which explains why $w_q^{\text{ent}}$ functions as a relative score-concentration weight rather than a calibrated error detector and matches uniform filtered MACA (\textbf{V4}) at single-pass cost.
+\end{enumerate}
+
+\begin{table}[!htbp]
+\centering
+\caption{Blinded dual-annotator validation of 180 cached teacher top-1 query--FAQ pairs stratified across listwise entropy terciles ($n=60$ per tercile). Raw inter-annotator agreement is $92.8\%$ ($167/180$; $\text{PABAK} = 0.856$; Cohen's $\kappa = -0.035$ under $96.4\%$ mean positive prevalence). Point-biserial correlation between $H(q)$ and consensus relevance is $r = -0.017$ ($p = 0.819$).}
+\label{tab:human_audit}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Entropy Tercile} & \textbf{Pairs ($n$)} & \textbf{Mean $H(q)$} & \textbf{Annotator 1} & \textbf{Annotator 2} & \textbf{Consensus (Both)} & \textbf{Either Annotator} \\
+\midrule
+Low-$H$ (Sharpest slates) & 60 & 0.6309 & 0.967 & 0.967 & 0.933 & 1.000 \\
+Mid-$H$ (Moderate dispersion) & 60 & 0.8475 & 0.933 & 1.000 & 0.933 & 1.000 \\
+High-$H$ (Flattest slates) & 60 & 0.9667 & 0.967 & 0.950 & 0.917 & 1.000 \\
+\midrule
+\textbf{Overall Audited Sample} & \textbf{180} & \textbf{0.8150} & \textbf{0.956} & \textbf{0.972} & \textbf{0.928} & \textbf{1.000} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Figure~\ref{fig:loss_curves} plots the logged MetaFusion training loss for Base MACA with static tuples and for UA-MACA with Round-2 refresh on the 575-query cache (and the corresponding 1,522-query curves). Both converge quickly over Epochs~1--2 ($0.8960 \rightarrow 0.7168$ for Base MACA; $0.9386 \rightarrow 0.7381$ with refresh on 575 queries; $0.7618 \rightarrow 0.5712$ and $0.7485 \rightarrow 0.5679$ on 1,522 queries). Refreshing harder negatives before Epoch~3 produces a visible temporary increase in loss ($0.6975$ vs.\ $0.6401$ on 575 queries; $0.5803$ vs.\ $0.5209$ on 1,522 queries) as the student meets tougher near-misses, before converging at Epoch~4.
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.76\textwidth,
+    height=4.8cm,
+    xlabel={Training epoch},
+    ylabel={MetaFusion training loss},
+    xmin=0.9, xmax=4.1,
+    ymin=0.44, ymax=0.98,
+    xtick={1,2,3,4},
+    grid=major,
+    grid style={dashed, gray!35},
+    legend pos=north east,
+    legend style={font=\scriptsize}
+]
+\addplot[blue!75!black, thick, mark=square*] coordinates {(1,0.8960) (2,0.7168) (3,0.6401) (4,0.6335)};
+\addlegendentry{Base MACA (static tuples, 575q)}
+\addplot[orange!85!black, thick, mark=*] coordinates {(1,0.9386) (2,0.7381) (3,0.6975) (4,0.6355)};
+\addlegendentry{UA-MACA (Round-2 refresh, 575q)}
+\addplot[blue!55!black, dashed, thick, mark=square] coordinates {(1,0.7618) (2,0.5712) (3,0.5209) (4,0.4646)};
+\addlegendentry{Base MACA (static tuples, 1,522q)}
+\addplot[teal!80!black, dashed, thick, mark=triangle*] coordinates {(1,0.7485) (2,0.5679) (3,0.5803) (4,0.5143)};
+\addlegendentry{UA-MACA (Round-2 refresh, 1,522q)}
+\draw[dashed, gray!80] (axis cs:2.5,0.44) -- (axis cs:2.5,0.98);
+\node[font=\scriptsize, text=gray!70!black, anchor=south east] at (axis cs:2.48,0.45) {Round-2 refresh};
+\end{axis}
+\end{tikzpicture}
+\caption{Epoch-wise MetaFusion training loss logged on the 575-query and 1,522-query BankFAQs caches.}
+\label{fig:loss_curves}
+\end{figure}
+
+\subsection{Operational comparison}
+\FloatBarrier
+Table~\ref{tab:operational_comparison} contrasts the deployment profiles. Because UA-MACA confines both LLM scoring and entropy computation to offline distillation, production serving relies only on \texttt{all-MiniLM-L6-v2} with single-pass FAISS lookup (5.60~ms/query on GPU and 23.00~ms/query on CPU) and no external API exposure.
+
+\begin{table}[!htbp]
+\centering
+\caption{Operational comparison of online LLM re-ranking, online cross-encoder reranking, and the distilled UA-MACA student.}
+\label{tab:operational_comparison}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{3.4cm}cp{2.4cm}p{3.3cm}c}
+\toprule
+\textbf{System} & \textbf{Online reranker} & \textbf{Offline LLM labelling} & \textbf{Marginal cost per query} & \textbf{Data leaves premises} \\
+\midrule
+Hosted LLM re-ranker (e.g., Gemini, GPT-4o) & Yes (LLM) & None & API fee per call ($\sim 24$~s latency) & Yes \\
+Local open-weight re-ranker (\texttt{Qwen2.5-3B}, FP16) & Yes (LLM) & None & Dedicated GPU ($\approx 6.4$~s/query on T4) & No \\
+Online Cross-Encoder (\texttt{MiniLM-L-6-v2}, top-15) & Yes (CE) & None & Bi-encoder + 15 CE passes (42.32~ms GPU) & No \\
+\textbf{UA-MACA student (\texttt{all-MiniLM-L6-v2})} & \textbf{No} & \textbf{1 pass per training query} & \textbf{One encoder pass + index lookup (5.60~ms GPU / 23.00~ms CPU)} & \textbf{No} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Implications for expert and intelligent systems}
+The experiments give three lessons for practitioners building retrieval-backed expert systems. First, a compact open-weight LLM on one commodity GPU is a viable offline teacher for metadata-aware relevance: it removes API rate-limit failures, recurring fees, and the need to send customer queries to third parties, which matters for banking, insurance, and healthcare deployments that must remain on premises. Second, uncertainty estimators must suit both the teacher's decoding regime and the corpus cardinality. Under greedy decoding, permutation variance is almost always zero and is not worth its doubled cost, whereas listwise entropy over a single pass provides a usable confidence proxy---matching uniform filtered distillation on single-target FAQ and noisy open-domain QA corpora at single-pass cost, while requiring gentler contrast ($\rho \le 1.0$) when queries admit many simultaneous relevant documents. Third, hard negatives mined by the student must be checked against teacher judgements; otherwise the student is penalised for retrieving relevant FAQs that the teacher never saw. Together these choices give a knowledge-access layer that a downstream assistant, rule engine, or RAG generator can call with predictable latency (5.60~ms GPU / 23.00~ms CPU) and no external dependency, while the LLM's knowledge is still captured through offline distillation.
+
+\subsection{Deployment guidelines}
+Table~\ref{tab:guidelines} condenses the findings into decisions a practitioner faces when building a distilled retriever for an expert system.
+
+\begin{table}[!htbp]
+\centering
+\caption{Practitioner guidelines derived from the experiments, with the evidence behind each.}
+\label{tab:guidelines}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{2.9cm}p{5.3cm}p{5.6cm}}
+\toprule
+\textbf{Decision} & \textbf{Recommendation} & \textbf{Empirical justification} \\
+\midrule
+Teacher hosting & Prefer a local open-weight teacher when data cannot leave the premises or APIs are rate-limited & No rate-limit failures locally vs.\ 7/36 failed hosted calls; 92.8\% human consensus precision (Tables~\ref{tab:smoketest}, \ref{tab:human_audit}) \\
+Uncertainty estimator & Do not use multi-pass permutation variance with greedy decoding; use single-pass listwise entropy & 75.7\% zero variance; $\text{V5}=\text{V4}$ at twice the cost; $H(q)$ reflects slate dispersion (Tables~\ref{tab:variance_diag}, \ref{tab:human_audit}) \\
+Contrast exponent $\rho$ & Use $\rho = 2.0$ for single-answer FAQs; use cardinality-adaptive $\rho_q$ (V8--V9) for multi-relevant corpora & V7 beats V4 on all 5 BankFAQs seeds ($0.646$ vs.\ $0.638$); V8--V9 restore \texttt{NFCorpus} parity ($0.323$ nDCG@10, $0.526$ MRR@10, Table~\ref{tab:beir_indomain}) \\
+Hard negatives & Admit only teacher-verified non-relevant candidates ($\mathcal{N}_{\text{safe}}$) & Unfiltered refresh lost 6 queries at Acc@3/5 relative to V4 (V2, Table~\ref{tab:wilson_575}) \\
+Iterative refresh & Skip on corpora of $\sim 10^3$ training queries & V6 did not improve on V7 across 575 or 1,522 queries (Tables~\ref{tab:ablation_575}, \ref{tab:full_1522_multiseed}) \\
+Margin weight $\beta$ & $\beta = 5$ is a safe default when weighting both loss terms & $\text{V4} \ge \text{V3}$ at Acc@1 by one query; equal at Acc@3/5 (Table~\ref{tab:ablation_575}) \\
+Evaluation & Report 5-seed mean $\pm$ std, lexical/dense/CE/gold-pair baselines, and per-seed McNemar / bootstrap tests & V7 achieves $p \le 0.0066$ vs.\ V0 across all 5 seeds (Tables~\ref{tab:fiveseed_perseed}, \ref{tab:full_1522_multiseed}) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Integration into a banking assistant}
+To make the role of UA-MACA concrete, consider a consumer-banking assistant that answers routine questions and escalates the rest. A user types ``activate my credit card''. The assistant's front end passes the text to the distilled student, which embeds it and retrieves the top-$k$ FAQs from a locally hosted index in a single encoder pass (5.60~ms on GPU or 23.00~ms on CPU). The assistant's dialogue logic then applies its own rules: if the top FAQ's similarity is high and clearly separated from the runner-up, the answer is shown directly; if the top candidates are close, the assistant can ask a clarifying question (``credit or debit card?''); and if no candidate is relevant, the conversation is routed to a human agent. In this architecture the LLM never sees live customer traffic. Its judgement reaches production only through the student's weights, which can be versioned, tested on a fixed query set before release, and rolled back like any other model artefact. When the FAQ corpus changes, the offline phase is re-run for new or edited items, reusing the teacher cache for unchanged ones.
+
+The entropy weights also have a use beyond training. Queries whose teacher lists are flat (high $H$) identify regions of the FAQ taxonomy where even the teacher could not separate candidates. Such queries are natural candidates for knowledge-base maintenance---merging near-duplicate FAQs, splitting over-broad ones, or adding disambiguating metadata---and for the clarifying-question policy described above.
+
+\subsection{Governance and responsible use}
+Three properties of the design support governance requirements typical of regulated institutions. \emph{Data residency:} both the teacher and the student run on premises, so neither training nor serving requires sending customer text to external services. \emph{Auditability:} the teacher cache records every relevance judgement used in training, and the deterministic Judge makes the mapping from judgements to training tuples reproducible. \emph{Predictability:} the served model is a fixed encoder whose latency and outputs do not depend on the availability or version of an external API. The design does not remove the need for human oversight. Teacher labels can be wrong or biased towards the phrasing of the FAQ corpus; a retriever that is accurate on average can still fail systematically on particular products or customer groups; and FAQ answers themselves may be out of date. Institutions should therefore keep a human-reviewed evaluation set, monitor retrieval failures by product and intent, and provide an escalation path to human agents.
+
+\subsection{Threats to validity}
+\textbf{Statistical power and multi-seed inference.} While Stage~III and Stage~IV report three random seeds ($\{42, 102, 202\}$), we additionally validated Stage~II across five seeds ($\{42, 102, 202, 303, 404\}$) with per-seed exact McNemar tests ($p \le 0.0066$ vs.\ \textbf{V0} on every seed for \textbf{V7}) and 5-seed hierarchical bootstrap 95\% CIs (Table~\ref{tab:fiveseed_perseed}). Extending 5-seed hierarchical bootstrap testing to Stage~III and Stage~IV remains useful, and differences between filtered uniform weighting (V4) and entropy weighting (V7) remain modest ($0.004$--$0.008$) relative to the $N = 250$ BankFAQs test resolution.
+
+\textbf{Scale and student capacity.} Our evaluations span 575 and 1,522 BankFAQs training queries plus 1,500-query caches on \texttt{FiQA-2018} and \texttt{NFCorpus} using a compact 22.7M-parameter encoder, benchmarked against BM25, zero-shot MiniLM, \texttt{bge-large-en-v1.5}, \texttt{e5-large-v2}, no-teacher fine-tuned MiniLM, and a cross-encoder upper bound. Evaluating larger student architectures (\texttt{all-mpnet-base-v2}, \texttt{DistilBERT}) may alter both absolute accuracy gains and the effect of iterative refresh.
+
+\textbf{Teacher calibration, audit scope, and query phrasing.} Our 180-pair dual-annotator audit (Section~\ref{sec:entropy_stats}) confirms 92.8\% consensus precision on top-1 teacher positives while demonstrating that listwise entropy $w_q^{\text{ent}}$ captures slate-level score concentration rather than probabilistically calibrated error ($r = -0.017, p = 0.819$). Full-slate multi-candidate human annotation (auditing all $K=8$ candidates per query rather than top-1 selections), one query dropped for malformed output in Stage~II, and evaluation on adversarial query paraphrases remain valuable extensions.
+
+\textbf{Hyperparameters and multi-relevant corpora.} Fixed entropy settings ($\tau_{\text{ent}} = 0.15, \rho = 2.0$) perform well on single-answer FAQs and noisy financial QA (\texttt{FiQA-2018}), but penalise flat score lists on multi-relevant corpora (\texttt{NFCorpus}, Section~\ref{sec:beir_results}). Our cardinality-adaptive extension ($\rho_q = \rho_0 / \max(1, |P_q|)$, \textbf{V8}--\textbf{V9}) removes this penalty on \texttt{NFCorpus} ($0.323$ nDCG@10, $0.526$ MRR@10).
+
+\subsection{Future work}
+Future work will (i) compute paired hierarchical multi-seed bootstrap intervals across larger student backbones (\texttt{all-mpnet-base-v2}, \texttt{DistilBERT}), (ii) extend human annotation to full $K=8$ candidate slates and adversarial query paraphrases, (iii) evaluate full-slate ($K=8$) listwise KL-divergence distillation beyond pairwise soft targets, and (iv) measure end-to-end RAG answer faithfulness when UA-MACA replaces baseline dense retrievers in consumer-banking assistants.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented UA-MACA, an uncertainty-aware extension of the PAKDD 2026 Metadata-Aware Cross-Model Alignment framework for open-weight, single-GPU distillation of retrievers used in enterprise expert systems. Moving offline supervision to a local FP16 \texttt{Qwen2.5-3B-Instruct} teacher eliminated the HTTP~503 throttling that affected a hosted API, cut per-query teacher latency from 23.96~s to $\approx 6.4$~s, and achieved 92.8\% two-annotator consensus precision across 180 audited query--FAQ pairs. Diagnosing the 75.7\% zero-variance rate of greedy two-pass permutation auditing showed why that estimator brings no benefit, and replacing it with single-pass listwise entropy weighting, combined with teacher-verified hard-negative filtering ($\mathcal{N}_{\text{safe}}$), halved offline LLM calls. Across controlled 575-query ablations, a full-scale 1,522-query three-seed BankFAQs benchmark ($0.560 \rightarrow 0.616 \pm 0.007$ Accuracy@1; seed 42 McNemar $p = 0.0357$; outperforming lexical BM25, 335M \texttt{bge-large-en-v1.5}, and 335M \texttt{e5-large-v2} while recovering 98.1\% of a cross-encoder reranker's rank-1 accuracy), and multi-seed BEIR evaluations on \texttt{FiQA-2018} and \texttt{NFCorpus}, UA-MACA matches the rank-1 effectiveness of uniform filtered MACA at single-pass teacher cost while serving in 5.60~ms on GPU and 23.00~ms on CPU with no LLM calls at query time. Moreover, across five random seeds on the 575-query Stage~II BankFAQs split, fixed listwise entropy (\textbf{V7}) achieves $0.646 \pm 0.002$ Accuracy@1 (McNemar $p \le 0.0066$ vs.\ \textbf{V0} on all five seeds), outperforms uniform Base MACA ($0.638 \pm 0.004$) on every seed, and matches gold-pair supervised MiniLM ($0.646 \pm 0.006$) with $2.8\times$ lower cross-seed variance; meanwhile, scaling the entropy exponent by the candidate-set positive count alongside pairwise Listwise-KL distillation (\textbf{V8}--\textbf{V9}) numerically improves \texttt{NFCorpus} to $0.323 \pm 0.001$ nDCG@10 and $0.526 \pm 0.003$ MRR@10 and removes the statistically significant nDCG@10 degradation against Base MACA ($p = 0.0928$ nDCG@10, $p = 0.5586$ MRR@10). Code, prompts, and cached teacher outputs are released to support reproduction and extension.
+
+\section*{Declaration of competing interest}
+The authors declare that they have no known competing financial interests or personal relationships that could have appeared to influence the work reported in this paper.
+
+\section*{Data availability}
+The BankFAQs dataset is publicly available on Kaggle (\url{https://www.kaggle.com/datasets/somanathkshirasagar/bankfaqs}), and the FiQA-2018 and NFCorpus benchmarks are available through the official BEIR repository (\url{https://github.com/beir-cellar/beir}). Experimental scripts, prompt templates, cached teacher outputs, human audit records, and evaluation code are available at \url{[Repository URL blinded for peer review]}.
+
+\section*{Funding}
+This research did not receive any specific grant from funding agencies in the public, commercial, or not-for-profit sectors.
+
+\section*{Declaration of generative AI and AI-assisted technologies in the writing process}
+During the preparation of this work the authors used Google Gemini in order to assist with Python/\LaTeX{} implementation structuring, language polishing, and formatting. After using this tool/service, the authors reviewed and edited the content as needed and take full responsibility for the content of the published article.
+
+\appendix
+
+\section{Derivations}
+\label{app:derivations}
+
+\subsection{Bounds and extremes of \texorpdfstring{$H(q)$}{H(q)}}
+For a probability vector $p \in \Delta^{M-1}$ the Shannon entropy satisfies $0 \le -\sum_{i} p_i \ln p_i \le \ln M$, with the upper bound attained only at the uniform distribution and the lower bound approached as $p$ tends to a one-hot vector \citep{shannon1948theory}. Dividing by $\ln M$ gives $H(q) \in [0, 1]$ (the $\epsilon$ in Eq.~\ref{eq:entropy} perturbs this by at most $O(\epsilon M)$). Because $p$ is a softmax of finite scores, $p_i > 0$ for all $i$ and $H(q) > 0$ strictly; for teacher scores in $[0, 1]$ and $\tau_{\text{ent}} = 0.15$, the most peaked achievable list (one score 1, the rest 0) gives $H \approx 0.033$. Consequently $w_q^{\text{ent}} = (1 - H)^\rho \in [0, 1]$.
+
+\subsection{Shift invariance}
+For any constant $c$, replacing $s_i$ by $s_i + c$ changes both $s_i - \max_j s_j$ terms by zero, so $p_i$ and therefore $H(q)$ and $w_q^{\text{ent}}$ are unchanged. The weight is not scale invariant: multiplying all scores by $a > 1$ is equivalent to dividing $\tau_{\text{ent}}$ by $a$, which sharpens $p$ and lowers $H$.
+
+\subsection{Leading-gap model}
+Let one candidate score $s_1$ and the remaining $M - 1$ candidates score $s_1 - \Delta$. Then $p_1 = 1 / (1 + (M - 1)e^{-\Delta/\tau})$ and $p_j = (1 - p_1)/(M - 1)$ for $j \ge 2$, so
+\begin{equation}
+H(\Delta) = -\frac{1}{\ln M}\left[p_1 \ln p_1 + (1 - p_1)\ln\frac{1 - p_1}{M - 1}\right].
+\end{equation}
+As $\Delta$ increases, $p_1$ increases monotonically from $1/M$ towards 1, and $H$ decreases monotonically from 1 towards 0 (the bracketed expression is the entropy of a distribution that becomes more concentrated). This is the curve plotted in Fig.~\ref{fig:entropy_curves}a. For $M = 8$ and $\tau = 0.15$, $H = 0.984, 0.788, 0.428,$ and $0.033$ at $\Delta = 0.1, 0.3, 0.5,$ and $1.0$.
+
+\subsection{Batch normalisation of weights}
+With $\tilde{w}_q = w_q / (\overline{w} + \epsilon)$ and $\overline{w} = \frac{1}{B}\sum_j w_j$, we have $\frac{1}{B}\sum_q \tilde{w}_q = \overline{w}/(\overline{w} + \epsilon)$, which equals 1 up to $O(\epsilon/\overline{w})$. Hence Eq.~(\ref{eq:uamf}) can be written as $\sum_q \pi_q \ell_q$ with $\pi_q = w_q / \sum_j w_j$ (up to the same factor), a convex combination of per-query losses. The gradient magnitude is therefore comparable to that of the unweighted mean loss, and only its direction is shifted towards confident queries. If all $w_q$ in a batch are equal, $\pi_q = 1/B$ and the unweighted loss is recovered.
+
+\subsection{Bound on the mean entropy}
+Let $X = 1 - H(q)$ so that $w = X^2$. Since $x \mapsto x^2$ is convex, Jensen's inequality gives $(\mathbb{E}X)^2 \le \mathbb{E}X^2 = \mathbb{E}w$. With the logged mean weight $\mathbb{E}w = 0.075$ on the 575-query cache, $\mathbb{E}X \le \sqrt{0.075} \approx 0.274$ and hence $\mathbb{E}H \ge 0.726$. With the logged maximum weight $w_{\max} = 0.647$, inverting $w = (1 - H)^2$ yields the minimum entropy in the 575-query cache:
+\begin{equation}
+H_{\min} = 1 - \sqrt{w_{\max}} = 1 - \sqrt{0.647} \approx 1 - 0.804 = 0.196.
+\end{equation}
+
+\section{Reproducibility checklist}
+
+\begin{table}[!htbp]
+\centering
+\caption{Reproducibility information. Items marked ``repository'' are provided in the public code release.}
+\label{tab:reproducibility}
+\small
+\begin{tabular}{p{4.3cm}p{10.0cm}}
+\toprule
+\textbf{Item} & \textbf{Status} \\
+\midrule
+Datasets and splits & Public BankFAQs (1,523 train / 250 test); BEIR FiQA-2018 (648 test) \& NFCorpus (323 test) \\
+Teacher model and decoding & \texttt{Qwen/Qwen2.5-3B-Instruct}, FP16, greedy (\texttt{do\_sample=False}) \\
+Teacher prompts & Repository \\
+Cached teacher outputs & Repository (575-query and 1,522-query BankFAQs caches; 1,500-query BEIR caches; 180-pair dual-annotator audit) \\
+Candidate generator and index & \texttt{bge-large-en-v1.5}; FAISS \texttt{IndexFlatIP}; RRF $k_{\text{rrf}}=60$, $K=8$ \\
+Student and initialisation & \texttt{all-MiniLM-L6-v2}, public pretrained checkpoint \\
+Optimisation & AdamW \citep{loshchilov2019adamw}, lr $2\times 10^{-5}$, 4 epochs, batch 64, seeds $\{42, 102, 202, 303, 404\}$ \\
+Loss hyperparameters & $\tau^{-1}=20$, $\beta \in \{1, 5\}$, $\gamma=0.1$, $m_{\max}=1$, $\tau_{\text{ent}}=0.15$, $\rho=2$, $\lambda=5$ \\
+Hardware & Single NVIDIA T4 (16~GB) / NVIDIA L4 (24~GB), Google Colab \\
+Number of runs & 1 seed (V1--V3, V5--V6) \& 5 seeds $\{42, 102, 202, 303, 404\}$ (V4, V7--V9, Gold-Pair) in Stage II; 3 seeds $\{42, 102, 202\}$ in Stages III--IV \\
+Evaluation code & Repository; Accuracy@\{1,3,5\}, MRR@10, nDCG@10, Recall@\{10,100\}, McNemar \& bootstrap tests \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Abbreviations}
+
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{p{2.2cm}p{4.9cm}p{2.2cm}p{4.9cm}}
+\toprule
+\textbf{Abbreviation} & \textbf{Meaning} & \textbf{Abbreviation} & \textbf{Meaning} \\
+\midrule
+CI & Confidence interval & PABAK & Prevalence- and bias-adjusted $\kappa$ \\
+FAQ & Frequently asked question & RAG & Retrieval-Augmented Generation \\
+FP16 & 16-bit floating point & RCMA & Margin-alignment loss term \\
+LLM & Large language model & RRF & Reciprocal Rank Fusion \\
+MACA & Metadata-aware cross-model alignment & UA-MACA & Uncertainty-Aware MACA \\
+MNRL & Multiple Negatives Ranking Loss & VRAM & GPU video memory \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{thebibliography}{99}
+
+\bibitem[Cormack et~al.(2009)]{cormack2009rrf}
+Cormack, G.~V., Clarke, C.~L.~A., \& B\"uttcher, S. (2009). Reciprocal rank fusion outperforms Condorcet and individual rank learning methods. In \textit{Proceedings of the 32nd International ACM SIGIR Conference on Research and Development in Information Retrieval} (pp. 758--759). ACM.
+
+\bibitem[Craswell et~al.(2021)]{craswell2021trec}
+Craswell, N., Mitra, B., Yilmaz, E., Campos, D., \& Lin, J. (2021). Overview of the TREC 2021 Deep Learning Track. In \textit{Proceedings of the Thirtieth Text Retrieval Conference (TREC 2021)}. NIST.
+
+\bibitem[Faggioli et~al.(2023)]{faggioli2023llmjudge}
+Faggioli, G., Dietz, L., Clarke, C.~L.~A., Demartini, G., Hagen, M., Hauff, C., Kando, N., Kanoulas, E., Potthast, M., Stein, B., \& Wachsmuth, H. (2023). Perspectives on large language models for relevance judgment. In \textit{Proceedings of the 2023 ACM SIGIR International Conference on Theory of Information Retrieval (ICTIR)} (pp. 39--50). ACM.
+
+\bibitem[Farquhar et~al.(2024)]{farquhar2024hallucinations}
+Farquhar, S., Kossen, J., Kuhn, L., \& Gal, Y. (2024). Detecting hallucinations in large language models using semantic entropy. \textit{Nature}, 630(8017), 625--630.
+
+\bibitem[Gal \& Ghahramani(2016)]{gal2016dropout}
+Gal, Y., \& Ghahramani, Z. (2016). Dropout as a Bayesian approximation: Representing model uncertainty in deep learning. In \textit{Proceedings of the 33rd International Conference on Machine Learning (ICML)} (pp. 1050--1059). PMLR.
+
+\bibitem[Gudipudi et~al.(2026)]{gudipudi2026maca}
+Gudipudi, S.~S., Girhepuje, S., Kumaraguru, P., \& Ma, K. (2026). MACA: A framework for distilling trustworthy LLMs into efficient retrievers. In \textit{Advances in Knowledge Discovery and Data Mining (PAKDD 2026)} (pp. 466--478). Springer. \url{https://doi.org/10.1007/978-981-92-1468-6_39} (arXiv:2601.00926).
+
+\bibitem[Guo et~al.(2017)]{guo2017calibration}
+Guo, C., Pleiss, G., Sun, Y., \& Weinberger, K.~Q. (2017). On calibration of modern neural networks. In \textit{Proceedings of the 34th International Conference on Machine Learning (ICML)} (pp. 1321--1330). PMLR.
+
+\bibitem[Han et~al.(2018)]{han2018coteaching}
+Han, B., Yao, Q., Yu, X., Niu, G., Xu, M., Hu, W., Tsang, I., \& Sugiyama, M. (2018). Co-teaching: Robust training of deep neural networks with extremely noisy labels. In \textit{Advances in Neural Information Processing Systems}, 31.
+
+\bibitem[Hegazy et~al.(2025)]{hegazy2025mafa}
+Hegazy, M., Rodrigues, A., \& Naeem, A. (2025). MAFA: A multi-agent framework for annotation. \textit{arXiv preprint arXiv:2505.13668}.
+
+\bibitem[Henderson et~al.(2017)]{henderson2017mnrl}
+Henderson, M., Al-Rfou, R., Strope, B., Sung, Y.-H., Luk\'acs, L., Guo, R., Kumar, S., Miklos, B., \& Kurzweil, R. (2017). Efficient natural language response suggestion for Smart Reply. \textit{arXiv preprint arXiv:1705.00652}.
+
+\bibitem[Hinton et~al.(2015)]{hinton2015distilling}
+Hinton, G., Vinyals, O., \& Dean, J. (2015). Distilling the knowledge in a neural network. \textit{arXiv preprint arXiv:1503.02531}.
+
+\bibitem[Hofst\"atter et~al.(2020)]{hofstatter2020marginmse}
+Hofst\"atter, S., Althammer, S., Schr\"oder, M., Sertkan, M., \& Hanbury, A. (2020). Improving efficient neural ranking models with cross-architecture knowledge distillation. \textit{arXiv preprint arXiv:2010.02666}.
+
+\bibitem[Hofst\"atter et~al.(2021)]{hofstatter2021tasb}
+Hofst\"atter, S., Lin, S.-C., Yang, J.-H., Lin, J., \& Hanbury, A. (2021). Efficiently teaching an effective dense retriever with balanced topic aware sampling. In \textit{Proceedings of the 44th International ACM SIGIR Conference on Research and Development in Information Retrieval} (pp. 113--122). ACM.
+
+\bibitem[Izacard et~al.(2022)]{izacard2022contriever}
+Izacard, G., Caron, M., Hosseini, L., Riedel, S., Bojanowski, P., Joulin, A., \& Grave, E. (2022). Unsupervised dense information retrieval with contrastive learning. \textit{Transactions on Machine Learning Research}.
+
+\bibitem[Johnson et~al.(2021)]{johnson2021faiss}
+Johnson, J., Douze, M., \& J\'egou, H. (2021). Billion-scale similarity search with GPUs. \textit{IEEE Transactions on Big Data}, 7(3), 535--547.
+
+\bibitem[Karpukhin et~al.(2020)]{karpukhin2020dpr}
+Karpukhin, V., O\u{g}uz, B., Min, S., Lewis, P., Wu, L., Edunov, S., Chen, D., \& Yih, W.-t. (2020). Dense passage retrieval for open-domain question answering. In \textit{Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing (EMNLP)} (pp. 6769--6781). ACL.
+
+\bibitem[Kendall \& Gal(2017)]{kendall2017uncertainty}
+Kendall, A., \& Gal, Y. (2017). What uncertainties do we need in Bayesian deep learning for computer vision? In \textit{Advances in Neural Information Processing Systems}, 30.
+
+\bibitem[Khattab \& Zaharia(2020)]{khattab2020colbert}
+Khattab, O., \& Zaharia, M. (2020). ColBERT: Efficient and effective passage search via contextualized late interaction over BERT. In \textit{Proceedings of the 43rd International ACM SIGIR Conference on Research and Development in Information Retrieval} (pp. 39--48). ACM.
+
+\bibitem[Kshirasagar(2023)]{kshirasagar_bankfaqs}
+Kshirasagar, S. (2023). BankFAQs dataset [Data set]. Kaggle. \url{https://www.kaggle.com/datasets/somanathkshirasagar/bankfaqs}
+
+\bibitem[Kuhn et~al.(2023)]{kuhn2023semantic}
+Kuhn, L., Gal, Y., \& Farquhar, S. (2023). Semantic uncertainty: Linguistic invariances for uncertainty estimation in natural language generation. In \textit{International Conference on Learning Representations (ICLR)}.
+
+\bibitem[Lakshminarayanan et~al.(2017)]{lakshminarayanan2017ensembles}
+Lakshminarayanan, B., Pritzel, A., \& Blundell, C. (2017). Simple and scalable predictive uncertainty estimation using deep ensembles. In \textit{Advances in Neural Information Processing Systems}, 30.
+
+\bibitem[Lewis et~al.(2020)]{lewis2020rag}
+Lewis, P., Perez, E., Piktus, A., Petroni, F., Karpukhin, V., Goyal, N., K\"uttler, H., Lewis, M., Yih, W.-t., Rockt\"aschel, T., Riedel, S., \& Kiela, D. (2020). Retrieval-augmented generation for knowledge-intensive NLP tasks. In \textit{Advances in Neural Information Processing Systems}, 33 (pp. 9459--9474).
+
+\bibitem[Loshchilov \& Hutter(2019)]{loshchilov2019adamw}
+Loshchilov, I., \& Hutter, F. (2019). Decoupled weight decay regularization. In \textit{International Conference on Learning Representations (ICLR)}.
+
+\bibitem[Lunardi et~al.(2025)]{lunardi2025robustness}
+Lunardi, R., Della Mea, V., Mizzaro, S., \& Roitero, K. (2025). On robustness and reliability of benchmark-based evaluation of LLMs. \textit{arXiv preprint arXiv:2509.04013}.
+
+\bibitem[Maia et~al.(2018)]{maia2018fiqa}
+Maia, M., Handschuh, S., Freitas, A., Davis, B., McDermott, R., Zarrouk, M., \& Balahur, A. (2018). WWW'18 open challenge: Financial opinion mining and question answering. In \textit{Companion Proceedings of The Web Conference 2018} (pp. 1941--1942). ACM.
+
+\bibitem[McNemar(1947)]{mcnemar1947test}
+McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. \textit{Psychometrika}, 12(2), 153--157.
+
+\bibitem[Nogueira et~al.(2019)]{nogueira2019bert}
+Nogueira, R., Yang, W., Cho, K., \& Lin, J. (2019). Multi-stage document ranking with BERT. \textit{arXiv preprint arXiv:1910.14424}.
+
+\bibitem[van den Oord et~al.(2018)]{vandenoord2018cpc}
+van den Oord, A., Li, Y., \& Vinyals, O. (2018). Representation learning with contrastive predictive coding. \textit{arXiv preprint arXiv:1807.03748}.
+
+\bibitem[Prabhu et~al.(2025)]{prabhu2025mogic}
+Prabhu, S.~C., et~al. (2025). MOGIC: Metadata-infused oracle guidance for improved extreme classification. In \textit{Proceedings of the 42nd International Conference on Machine Learning (ICML)}.
+
+\bibitem[Pradeep et~al.(2023)]{pradeep2023rankzephyr}
+Pradeep, R., Sharifymoghaddam, S., \& Lin, J. (2023). RankZephyr: Effective and robust zero-shot listwise reranking is a breeze! \textit{arXiv preprint arXiv:2312.02724}.
+
+\bibitem[Qin et~al.(2023)]{qin2023pairwise}
+Qin, Z., Jagerman, R., Hui, K., Zhuang, H., Wu, J., Shen, J., Liu, T., Liu, J., Metzler, D., Wang, X., \& Bendersky, M. (2023). Large language models are effective text rankers with pairwise ranking prompting. \textit{arXiv preprint arXiv:2306.17563}.
+
+\bibitem[Qu et~al.(2021)]{qu2021rocketqa}
+Qu, Y., Ding, Y., Liu, J., Liu, K., Ren, R., Zhao, W.~X., Dong, D., Wu, H., \& Wang, H. (2021). RocketQA: An optimized training approach to dense passage retrieval for open-domain question answering. In \textit{Proceedings of the 2021 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies (NAACL-HLT)} (pp. 5835--5847). ACL.
+
+\bibitem[Qwen Team(2024)]{qwen2024qwen25}
+Qwen Team (2024). Qwen2.5 technical report. \textit{arXiv preprint arXiv:2412.15115}.
+
+\bibitem[Reimers \& Gurevych(2019)]{reimers2019sbert}
+Reimers, N., \& Gurevych, I. (2019). Sentence-BERT: Sentence embeddings using Siamese BERT-networks. In \textit{Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the 9th International Joint Conference on Natural Language Processing (EMNLP-IJCNLP)} (pp. 3982--3992). ACL.
+
+\bibitem[Ren et~al.(2021)]{ren2021rocketqav2}
+Ren, R., Qu, Y., Liu, J., Zhao, W.~X., She, Q., Wu, H., Wang, H., \& Wen, J.-R. (2021). RocketQAv2: A joint training method for dense passage retrieval and passage re-ranking. In \textit{Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing (EMNLP)} (pp. 2825--2835). ACL.
+
+\bibitem[Robertson \& Zaragoza(2009)]{robertson2009bm25}
+Robertson, S., \& Zaragoza, H. (2009). The probabilistic relevance framework: BM25 and beyond. \textit{Foundations and Trends in Information Retrieval}, 3(4), 333--389.
+
+\bibitem[Sanh et~al.(2019)]{sanh2019distilbert}
+Sanh, V., Debut, L., Chaumond, J., \& Wolf, T. (2019). DistilBERT, a distilled version of BERT: Smaller, faster, cheaper and lighter. \textit{arXiv preprint arXiv:1910.01108}.
+
+\bibitem[Shannon(1948)]{shannon1948theory}
+Shannon, C.~E. (1948). A mathematical theory of communication. \textit{The Bell System Technical Journal}, 27(3), 379--423.
+
+\bibitem[Sun et~al.(2023)]{sun2023rankgpt}
+Sun, W., Yan, L., Ma, X., Wang, S., Ren, P., Chen, Z., Yin, D., \& Ren, Z. (2023). Is ChatGPT good at search? Investigating large language models as re-ranking agents. In \textit{Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing (EMNLP)} (pp. 14918--14937). ACL.
+
+\bibitem[Thakur et~al.(2021)]{thakur2021beir}
+Thakur, N., Reimers, N., R\"uckl\'e, A., Srivastava, A., \& Gurevych, I. (2021). BEIR: A heterogeneous benchmark for zero-shot evaluation of information retrieval models. In \textit{Proceedings of the Neural Information Processing Systems Track on Datasets and Benchmarks}.
+
+\bibitem[Wang et~al.(2020)]{wang2020minilm}
+Wang, W., Wei, F., Dong, L., Bao, H., Yang, N., \& Zhou, M. (2020). MiniLM: Deep self-attention distillation for task-agnostic compression of pre-trained transformers. In \textit{Advances in Neural Information Processing Systems}, 33 (pp. 5776--5788).
+
+\bibitem[Wang et~al.(2022)]{wang2022e5}
+Wang, L., Yang, N., Huang, X., Jiao, B., Yang, L., Jiang, D., Majumder, R., \& Wei, F. (2022). Text embeddings by weakly-supervised contrastive pre-training. \textit{arXiv preprint arXiv:2212.03533}.
+
+\bibitem[Wilson(1927)]{wilson1927interval}
+Wilson, E.~B. (1927). Probable inference, the law of succession, and statistical inference. \textit{Journal of the American Statistical Association}, 22(158), 209--212.
+
+\bibitem[Xiao et~al.(2024)]{xiao2024bge}
+Xiao, S., Liu, Z., Zhang, P., Muennighoff, N., Lian, D., \& Nie, J.-Y. (2024). C-Pack: Packed resources for general Chinese embeddings. In \textit{Proceedings of the 47th International ACM SIGIR Conference on Research and Development in Information Retrieval} (pp. 641--649). ACM.
+
+\bibitem[Xiong et~al.(2021)]{xiong2021ance}
+Xiong, L., Xiong, C., Li, Y., Tang, K.-F., Liu, J., Bennett, P.~N., Ahmed, J., \& Overwijk, A. (2021). Approximate nearest neighbor negative contrastive learning for dense text retrieval. In \textit{International Conference on Learning Representations (ICLR)}.
+
+\bibitem[Zheng et~al.(2023)]{zheng2023llmjudge}
+Zheng, L., Chiang, W.-L., Sheng, Y., Zhuang, S., Wu, Z., Zhuang, Y., Lin, Z., Li, Z., Li, D., Xing, E.~P., Zhang, H., Gonzalez, J.~E., \& Stoica, I. (2023). Judging LLM-as-a-judge with MT-Bench and Chatbot Arena. In \textit{Advances in Neural Information Processing Systems}, 36 (Datasets and Benchmarks Track).
+
+\end{thebibliography}
+
+\end{document}

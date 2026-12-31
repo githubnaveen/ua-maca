@@ -1,0 +1,17 @@
+Dear Editor-in-Chief,
+
+Please find enclosed our manuscript, "UA-MACA: An empirical and algorithmic study of single-pass uncertainty-aware LLM distillation for efficient enterprise retrieval", for consideration as a Full Length Article in Information Processing & Management.
+
+In this work, we investigate when open-weight LLM teacher distillation and single-pass uncertainty weighting improve compact dense retrieval—and when they saturate or fail—on a single 16 GB commodity GPU. Across 5-seed BankFAQs experiments, a 180-pair blinded dual-annotator audit (92.8% consensus precision), and multi-seed BEIR evaluations (FiQA-2018 and NFCorpus), we demonstrate that:
+1. Two-pass permutation variance collapses to zero for 75.7% of candidates under greedy decoding, doubling offline labelling cost without altering student weights.
+2. Single-pass listwise Shannon entropy halves offline LLM cost while outperforming uniform Base MACA across all five seeds on Stage II BankFAQs (0.646 +/- 0.002 vs. 0.638 +/- 0.004 Acc@1; p <= 0.0066 vs. zero-shot on every seed) and matching gold-pair supervised MiniLM (0.646 +/- 0.006) with 2.8x lower cross-seed variance without using gold query-FAQ labels.
+3. Candidate-set cardinality adaptation alongside pairwise soft-target KL distillation resolves the multi-relevant boundary condition on NFCorpus (0.323 nDCG@10, 0.526 MRR@10), removing the statistically significant degradation against uniform Base MACA (p = 0.0928 nDCG@10, p = 0.5586 MRR@10).
+4. The distilled 22.7M-parameter student serves in 5.60 ms per query on GPU and 23.00 ms on CPU with zero online LLM calls.
+
+All code, prompts, and cached teacher outputs are publicly available at https://github.com/githubnaveen/ua-maca (anonymised in the blinded manuscript for review). This manuscript has not been published and is not under consideration elsewhere. All authors have approved the manuscript and declare no competing interests.
+
+Sincerely,
+Naveen Mekala (Corresponding Author)
+Department of Computer Science and Engineering
+Indian Institute of Information Technology, Design and Manufacturing (IIITDM), Kurnool
+Email: 426cs0001@iiitk.ac.in
