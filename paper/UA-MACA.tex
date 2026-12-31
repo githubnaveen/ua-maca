@@ -139,7 +139,7 @@ TAS-B \citep{hofstatter2021tasb} & DistilBERT bi-encoder (66M) & 0 & Cross-encod
 ANCE \citep{xiong2021ance} & RoBERTa-base bi-encoder (125M) & 0 & Dynamic index negatives & N/N & MRR@10 0.330 (MS MARCO dev) & n.r. \\
 RocketQA \citep{qu2021rocketqa} & ERNIE-base bi-encoder (110M) & 0 & Cross-encoder denoising & N/Y & MRR@10 0.370 (MS MARCO dev) & n.r. \\
 MACA \citep{gudipudi2026maca} & MiniLM bi-encoder (22.7M) & 0 & Metadata-aware LLM re-ranker & N/N & Acc@1 $0.23 \rightarrow 0.48$ (proprietary banking FAQ) & n.r. \\
-\textbf{UA-MACA (ours)} & \texttt{all-MiniLM-L6-v2} (22.7M) & \textbf{0} & Local Qwen2.5-3B teacher, 1 pass & \textbf{Y/Y} & Acc@1 $0.588 \rightarrow 0.640$ (575 train); $0.560 \rightarrow 0.616\pm0.007$ (1,522 train, BankFAQs) & \textbf{5.60~ms (GPU) / 23.0~ms (CPU)} \\
+\textbf{UA-MACA (ours)} & \texttt{all-MiniLM-L6-v2} (22.7M) & \textbf{0} & Local Qwen2.5-3B teacher, 1 pass & \textbf{Y/Y} & Acc@1 $0.588 \rightarrow 0.646\pm0.002$ (575 train, 5-seed); $0.560 \rightarrow 0.616\pm0.007$ (1,522 train, BankFAQs) & \textbf{5.60~ms (GPU) / 23.0~ms (CPU)} \\
 \bottomrule
 \multicolumn{7}{p{14.3cm}}{\tiny $^a$Sliding window of 20 candidates with stride 10 over the top-100, i.e., about nine LLM generations per query per pass \citep{pradeep2023rankzephyr}. Online cost for UA-MACA is one forward pass of a 22.7M-parameter encoder plus exact search over BankFAQs; the offline teacher averaged $\approx 6.4$~s per training query on a T4 GPU (Section~\ref{sec:setup}).}
 \end{tabular}
@@ -692,7 +692,7 @@ Table~\ref{tab:ablation_575} presents the ablation on the 250-query test set usi
 
 \begin{table}[!htbp]
 \centering
-\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report seed 42; \textbf{V4, V7, V8, V9} and supervised gold-pair MiniLM also report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$, cf.\ Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
+\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report the single-seed (seed 42) notebook ablation matching Table~\ref{tab:wilson_575} and Figs.~\ref{fig:acc_bar}--\ref{fig:delta_heatmap}; \textbf{V8--V9} and supervised gold-pair MiniLM report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$) under the standardised \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
 \label{tab:ablation_575}
 \footnotesize
 \resizebox{\textwidth}{!}{%
@@ -706,17 +706,17 @@ V0 & Baseline \texttt{all-MiniLM-L6-v2} (zero-shot)$^\dagger$ & 0 & 0.588 & 0.75
 -- & Online Cross-Encoder \texttt{MiniLM-L-6-v2} (top-15) & 0 & \textit{0.648} & \textit{0.832} & \textit{0.916} \\
 -- & Supervised Gold-Pair MiniLM (no teacher, 5-seed) & 0 & \textit{0.646$\pm$0.006} & \textit{0.776$\pm$0.010} & \textit{0.776$\pm$0.010} \\
 \midrule
-V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & 0.644 & 0.768 & 0.768 \\
+V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & \textbf{0.644} & 0.768 & 0.768 \\
 V2 & UA-MACA (unfiltered Round-2 refresh, $\lambda=5$) & 2 & 0.640 & 0.752 & 0.752 \\
 V3 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=1$) & 1 & 0.636 & 0.776 & 0.776 \\
-V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$; 5-seed) & 1 & 0.638$\pm$0.004 & 0.758$\pm$0.002 & 0.758$\pm$0.002 \\
+V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$)$^\ddagger$ & 1 & 0.640 & 0.776 & 0.776 \\
 V5 & UA-MACA (permutation variance, joint, $\beta=5$) & 2 & 0.640 & 0.776 & 0.776 \\
 V6 & UA-MACA (listwise entropy + Round-2 refresh) & 1 & 0.636 & 0.776 & 0.776 \\
-V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$; 5-seed) & 1 & \textbf{0.646$\pm$0.002} & 0.766$\pm$0.005 & 0.766$\pm$0.005 \\
+V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$)$^\ddagger$ & 1 & 0.640 & \textbf{0.784} & \textbf{0.784} \\
 V8 & UA-MACA (adaptive entropy $\rho_q$, 5-seed) & 1 & 0.636$\pm$0.005 & 0.757$\pm$0.002 & 0.757$\pm$0.002 \\
 V9 & UA-MACA (adaptive $\rho_q$ + ListKL, 5-seed) & 1 & 0.638$\pm$0.002 & 0.758$\pm$0.002 & 0.758$\pm$0.002 \\
 \bottomrule
-\multicolumn{6}{p{13.8cm}}{\tiny $^\dagger$Stage~II evaluates against the Stage~II corpus index (0.588 V0); Stage~III (Table~\ref{tab:full_1522_multiseed}) evaluates on the standardised full-split index (0.560 V0).} \\
+\multicolumn{6}{p{13.8cm}}{\tiny $^\dagger$Stage~II evaluates against the Stage~II corpus index (0.588 V0); Stage~III (Table~\ref{tab:full_1522_multiseed}) evaluates on the standardised full-split index (0.560 V0). $^\ddagger$Under the standardised 5-seed \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}), V4 achieves $0.638\pm0.004$ Acc@1 ($0.758\pm0.002$ Acc@3/5) and V7 achieves $0.646\pm0.002$ Acc@1 ($0.766\pm0.005$ Acc@3/5).} \\
 \end{tabular}%
 }
 \end{table}
@@ -1220,19 +1220,21 @@ Table~\ref{tab:guidelines} condenses the findings into decisions a practitioner 
 \caption{Practitioner guidelines derived from the experiments, with the evidence behind each.}
 \label{tab:guidelines}
 \small
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{p{2.9cm}p{5.3cm}p{5.6cm}}
 \toprule
 \textbf{Decision} & \textbf{Recommendation} & \textbf{Empirical justification} \\
 \midrule
 Teacher hosting & Prefer a local open-weight teacher when data cannot leave the premises or APIs are rate-limited & No rate-limit failures locally vs.\ 7/36 failed hosted calls; 92.8\% human consensus precision (Tables~\ref{tab:smoketest}, \ref{tab:human_audit}) \\
 Uncertainty estimator & Do not use multi-pass permutation variance with greedy decoding; use single-pass listwise entropy & 75.7\% zero variance; $\text{V5}=\text{V4}$ at twice the cost; $H(q)$ reflects slate dispersion (Tables~\ref{tab:variance_diag}, \ref{tab:human_audit}) \\
-Contrast exponent $\rho$ & Use $\rho = 2.0$ for single-answer FAQs and noisy QA; lower $\rho \le 1.0$ for multi-relevant corpora & Matches Base MACA on \texttt{FiQA-2018} ($0.370$) but attenuates multi-hit \texttt{NFCorpus} ($0.319$ vs.\ $0.321$, Table~\ref{tab:beir_indomain}) \\
+Contrast exponent $\rho$ & Use $\rho = 2.0$ for single-answer FAQs; use cardinality-adaptive $\rho_q$ (V8--V9) for multi-relevant corpora & V7 beats V4 on all 5 BankFAQs seeds ($0.646$ vs.\ $0.638$); V8--V9 restore \texttt{NFCorpus} parity ($0.323$ nDCG@10, $0.526$ MRR@10, Table~\ref{tab:beir_indomain}) \\
 Hard negatives & Admit only teacher-verified non-relevant candidates ($\mathcal{N}_{\text{safe}}$) & Unfiltered refresh lost 6 queries at Acc@3/5 relative to V4 (V2, Table~\ref{tab:wilson_575}) \\
 Iterative refresh & Skip on corpora of $\sim 10^3$ training queries & V6 did not improve on V7 across 575 or 1,522 queries (Tables~\ref{tab:ablation_575}, \ref{tab:full_1522_multiseed}) \\
 Margin weight $\beta$ & $\beta = 5$ is a safe default when weighting both loss terms & $\text{V4} \ge \text{V3}$ at Acc@1 by one query; equal at Acc@3/5 (Table~\ref{tab:ablation_575}) \\
-Evaluation & Report multi-seed mean $\pm$ std, lexical/dense/CE baselines, and paired McNemar / bootstrap tests & Single-seed differences of 1--2 queries fall inside 95\% Wilson intervals (Tables~\ref{tab:wilson_575}, \ref{tab:full_1522_multiseed}) \\
+Evaluation & Report 5-seed mean $\pm$ std, lexical/dense/CE/gold-pair baselines, and per-seed McNemar / bootstrap tests & V7 achieves $p \le 0.0066$ vs.\ V0 across all 5 seeds (Tables~\ref{tab:fiveseed_perseed}, \ref{tab:full_1522_multiseed}) \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \subsection{Integration into a banking assistant}
