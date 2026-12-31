@@ -623,7 +623,7 @@ All offline caching, training, and online latency measurements ran on Google Col
 Candidate generator & \texttt{BAAI/bge-large-en-v1.5}, normalised embeddings, FAISS \texttt{IndexFlatIP} \citep{johnson2021faiss}, RRF $k_{\text{rrf}}=60$, $K=8$ \\
 Offline teacher & \texttt{Qwen/Qwen2.5-3B-Instruct}, FP16 ($\approx 6.17$~GB VRAM), greedy decoding; $\approx 6.4$~s per single-pass query, 12.75~s per two-permutation query; no rate-limit failures \\
 Student & \texttt{sentence-transformers/all-MiniLM-L6-v2} \citep{wang2020minilm,reimers2019sbert}; 22.7M parameters, 384-d mean-pooled normalised embeddings \\
-Optimiser & AdamW \citep{loshchilov2019adamw}, learning rate $2\times 10^{-5}$, 4 epochs; seed 42 (Stage II), seeds $\{42, 102, 202\}$ (Stages III--IV) \\
+Optimiser & AdamW \citep{loshchilov2019adamw}, learning rate $2\times 10^{-5}$, 4 epochs; seeds $\{42, 102, 202, 303, 404\}$ (Stage II 5-seed extension), seeds $\{42, 102, 202\}$ (Stages III--IV) \\
 Batch size & 16 (50-query smoke test); 64 (575-query, 1,522-query, and BEIR runs) \\
 Judge & $k_S = 15$, margin floor $\gamma = 0.1$, clip $m_{\max} = 1.0$ \\
 Uncertainty & $\tau_{\text{ent}} = 0.15$, $\rho = 2.0$; permutation variance $P = 2$, $\lambda = 5$ \\
@@ -633,7 +633,7 @@ Loss & MNRL scale $\tau^{-1} = 20$; $\beta \in \{1.0, 5.0\}$ \\
 \end{table}
 
 \subsection{Evaluation metrics and statistical reporting}
-On BankFAQs, we report Accuracy@$k$ ($k \in \{1, 3, 5\}$), Mean Reciprocal Rank at 10 (MRR@10), and normalised Discounted Cumulative Gain at 10 (nDCG@10) over the full corpus. With $N_{\text{eval}} = 250$, one query corresponds to 0.004 (0.4 percentage points). For single-seed Stage~II ablations we report 95\% Wilson score intervals \citep{wilson1927interval}; for accuracies between 0.59 and 0.78 these intervals have a half-width of about 0.05--0.06. For full-scale Stage~III runs and Stage~IV BEIR runs we report descriptive multi-seed stability as mean $\pm$ standard deviation across three seeds ($\{42, 102, 202\}$). Because hypothesis tests on paired query predictions apply to individual trained checkpoints rather than averaged score vectors, we report exact McNemar's test on discordant Accuracy@1 outcomes \citep{mcnemar1947test} and paired bootstrap resampling (10,000 resamples) on continuous MRR@10 and nDCG@10 metrics for the reference seed (seed 42), while noting multi-seed hierarchical bootstrap extensions in Section~\ref{sec:discussion}. To audit teacher label quality and test whether listwise entropy correlates with top-1 correctness, two human annotators (computer-science researchers familiar with consumer-banking FAQ semantics) independently evaluated a blinded stratified sample of 180 cached teacher top-1 pairs (60 each from the low-, mid-, and high-entropy terciles). Annotators followed a written binary relevance rubric requiring both query-intent alignment and exact product/entity match (e.g., distinguishing credit-card vs.\ debit-card procedures), were blinded to all teacher scores, labels, and entropy strata with randomised item order, and recorded independent judgements without forced adjudication; we report raw agreement, prevalence- and bias-adjusted kappa (PABAK), strict two-annotator consensus precision, either-annotator agreement, and point-biserial correlation with $H(q)$. On BEIR benchmarks, we report standard nDCG@10, MRR@10, Recall@10, and Recall@100.
+On BankFAQs, we report Accuracy@$k$ ($k \in \{1, 3, 5\}$), Mean Reciprocal Rank at 10 (MRR@10), and normalised Discounted Cumulative Gain at 10 (nDCG@10) over the full corpus. With $N_{\text{eval}} = 250$, one query corresponds to 0.004 (0.4 percentage points). For single-seed Stage~II ablations we report 95\% Wilson score intervals \citep{wilson1927interval}; for accuracies between 0.59 and 0.78 these intervals have a half-width of about 0.05--0.06. To verify multi-seed stability and per-seed significance on Stage~II, we additionally evaluate key variants across five random seeds ($\{42, 102, 202, 303, 404\}$) with per-seed exact McNemar's tests and 10,000-resample hierarchical bootstrap 95\% CIs. For full-scale Stage~III runs and Stage~IV BEIR runs we report descriptive multi-seed stability as mean $\pm$ standard deviation across three seeds ($\{42, 102, 202\}$). Because hypothesis tests on paired query predictions apply to individual trained checkpoints rather than averaged score vectors, we report exact McNemar's test on discordant Accuracy@1 outcomes \citep{mcnemar1947test} and paired bootstrap resampling (10,000 resamples) on continuous MRR@10 and nDCG@10 metrics for the reference seed (seed 42), while noting multi-seed hierarchical bootstrap extensions in Section~\ref{sec:discussion}. To audit teacher label quality and test whether listwise entropy correlates with top-1 correctness, two human annotators (computer-science researchers familiar with consumer-banking FAQ semantics) independently evaluated a blinded stratified sample of 180 cached teacher top-1 pairs (60 each from the low-, mid-, and high-entropy terciles). Annotators followed a written binary relevance rubric requiring both query-intent alignment and exact product/entity match (e.g., distinguishing credit-card vs.\ debit-card procedures), were blinded to all teacher scores, labels, and entropy strata with randomised item order, and recorded independent judgements without forced adjudication; we report raw agreement, prevalence- and bias-adjusted kappa (PABAK), strict two-annotator consensus precision, either-annotator agreement, and point-biserial correlation with $H(q)$. On BEIR benchmarks, we report standard nDCG@10, MRR@10, Recall@10, and Recall@100.
 
 \section{Results}
 \label{sec:results}
@@ -692,7 +692,7 @@ Table~\ref{tab:ablation_575} presents the ablation on the 250-query test set usi
 
 \begin{table}[!htbp]
 \centering
-\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report seed 42; \textbf{V8--V9} and supervised gold-pair MiniLM report 3-seed mean $\pm$ std ($\{42, 102, 202\}$). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
+\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report seed 42; \textbf{V4, V7, V8, V9} and supervised gold-pair MiniLM also report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$, cf.\ Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
 \label{tab:ablation_575}
 \footnotesize
 \resizebox{\textwidth}{!}{%
@@ -704,17 +704,17 @@ V0 & Baseline \texttt{all-MiniLM-L6-v2} (zero-shot)$^\dagger$ & 0 & 0.588 & 0.75
 -- & Zero-shot \texttt{bge-large-en-v1.5} (335M) & 0 & 0.584 & 0.764 & 0.776 \\
 -- & Zero-shot \texttt{e5-large-v2} (335M) & 0 & 0.596 & 0.756 & 0.772 \\
 -- & Online Cross-Encoder \texttt{MiniLM-L-6-v2} (top-15) & 0 & \textit{0.648} & \textit{0.832} & \textit{0.916} \\
--- & Supervised Gold-Pair MiniLM (no teacher, 3-seed) & 0 & \textit{0.649$\pm$0.002} & \textit{0.781$\pm$0.008} & \textit{0.781$\pm$0.008} \\
+-- & Supervised Gold-Pair MiniLM (no teacher, 5-seed) & 0 & \textit{0.646$\pm$0.006} & \textit{0.776$\pm$0.010} & \textit{0.776$\pm$0.010} \\
 \midrule
-V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & \textbf{0.644} & 0.768 & 0.768 \\
+V1 & Base MACA (unfiltered negatives, $\beta=1$) & 1 & 0.644 & 0.768 & 0.768 \\
 V2 & UA-MACA (unfiltered Round-2 refresh, $\lambda=5$) & 2 & 0.640 & 0.752 & 0.752 \\
 V3 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=1$) & 1 & 0.636 & 0.776 & 0.776 \\
-V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$) & 1 & 0.640 & 0.776 & 0.776 \\
+V4 & Base MACA (teacher-verified $\mathcal{N}_{\text{safe}}$, $\beta=5$; 5-seed) & 1 & 0.638$\pm$0.004 & 0.758$\pm$0.002 & 0.758$\pm$0.002 \\
 V5 & UA-MACA (permutation variance, joint, $\beta=5$) & 2 & 0.640 & 0.776 & 0.776 \\
 V6 & UA-MACA (listwise entropy + Round-2 refresh) & 1 & 0.636 & 0.776 & 0.776 \\
-V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$) & 1 & 0.640 & \textbf{0.784} & \textbf{0.784} \\
-V8 & UA-MACA (adaptive entropy $\rho_q$, 3-seed) & 1 & 0.639$\pm$0.005 & 0.757$\pm$0.002 & 0.757$\pm$0.002 \\
-V9 & UA-MACA (adaptive $\rho_q$ + ListKL, 3-seed) & 1 & 0.640$\pm$0.000 & 0.760$\pm$0.000 & 0.760$\pm$0.000 \\
+V7 & UA-MACA (fixed listwise entropy, $\rho=2.0$; 5-seed) & 1 & \textbf{0.646$\pm$0.002} & 0.766$\pm$0.005 & 0.766$\pm$0.005 \\
+V8 & UA-MACA (adaptive entropy $\rho_q$, 5-seed) & 1 & 0.636$\pm$0.005 & 0.757$\pm$0.002 & 0.757$\pm$0.002 \\
+V9 & UA-MACA (adaptive $\rho_q$ + ListKL, 5-seed) & 1 & 0.638$\pm$0.002 & 0.758$\pm$0.002 & 0.758$\pm$0.002 \\
 \bottomrule
 \multicolumn{6}{p{13.8cm}}{\tiny $^\dagger$Stage~II evaluates against the Stage~II corpus index (0.588 V0); Stage~III (Table~\ref{tab:full_1522_multiseed}) evaluates on the standardised full-split index (0.560 V0).} \\
 \end{tabular}%
@@ -1319,10 +1319,10 @@ Teacher prompts & Repository \\
 Cached teacher outputs & Repository (575-query and 1,522-query BankFAQs caches; 1,500-query BEIR caches; 180-pair dual-annotator audit) \\
 Candidate generator and index & \texttt{bge-large-en-v1.5}; FAISS \texttt{IndexFlatIP}; RRF $k_{\text{rrf}}=60$, $K=8$ \\
 Student and initialisation & \texttt{all-MiniLM-L6-v2}, public pretrained checkpoint \\
-Optimisation & AdamW \citep{loshchilov2019adamw}, lr $2\times 10^{-5}$, 4 epochs, batch 64, seeds $\{42, 102, 202\}$ \\
+Optimisation & AdamW \citep{loshchilov2019adamw}, lr $2\times 10^{-5}$, 4 epochs, batch 64, seeds $\{42, 102, 202, 303, 404\}$ \\
 Loss hyperparameters & $\tau^{-1}=20$, $\beta \in \{1, 5\}$, $\gamma=0.1$, $m_{\max}=1$, $\tau_{\text{ent}}=0.15$, $\rho=2$, $\lambda=5$ \\
 Hardware & Single NVIDIA T4 (16~GB) / NVIDIA L4 (24~GB), Google Colab \\
-Number of runs & 1 seed (Stage II ablation); 3 seeds $\{42, 102, 202\}$ (Stages III--IV) \\
+Number of runs & 1 seed (V1--V3, V5--V6) \& 5 seeds $\{42, 102, 202, 303, 404\}$ (V4, V7--V9, Gold-Pair) in Stage II; 3 seeds $\{42, 102, 202\}$ in Stages III--IV \\
 Evaluation code & Repository; Accuracy@\{1,3,5\}, MRR@10, nDCG@10, Recall@\{10,100\}, McNemar \& bootstrap tests \\
 \bottomrule
 \end{tabular}
