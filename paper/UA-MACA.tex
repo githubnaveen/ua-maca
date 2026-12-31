@@ -692,7 +692,7 @@ Table~\ref{tab:ablation_575} presents the ablation on the 250-query test set usi
 
 \begin{table}[!htbp]
 \centering
-\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report the single-seed (seed 42) notebook ablation matching Table~\ref{tab:wilson_575} and Figs.~\ref{fig:acc_bar}--\ref{fig:delta_heatmap}; \textbf{V8--V9} and supervised gold-pair MiniLM report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$) under the standardised \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
+\caption{Ablation and reference baselines on the 250-query BankFAQs test set (\texttt{all-MiniLM-L6-v2} student, local FP16 \texttt{Qwen2.5-3B-Instruct} teacher, 575-query cache). \textbf{V0--V7} report the single-seed (seed 42) notebook ablation matching Table~\ref{tab:wilson_575} and Figs.~\ref{fig:ablation_bars}--\ref{fig:delta_heatmap}; \textbf{V8--V9} and supervised gold-pair MiniLM report 5-seed mean $\pm$ std ($\{42, 102, 202, 303, 404\}$) under the standardised \texttt{src/} pipeline (Table~\ref{tab:fiveseed_perseed}). ``LLM passes'' is offline teacher calls per training query. One query $= 0.004$.}
 \label{tab:ablation_575}
 \footnotesize
 \resizebox{\textwidth}{!}{%
