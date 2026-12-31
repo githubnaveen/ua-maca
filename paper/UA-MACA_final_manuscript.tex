@@ -933,7 +933,9 @@ Figure~\ref{fig:pareto} relates each configuration's accuracy to the number of o
 \caption{Teacher time measured for the 575-query cache and the full 1,522-query training split (single T4 GPU; hosted figure uses the smoke-test mean latency and excludes retries).}
 \label{tab:teacher_time}
 \small
-\setlength{\tabcolsep}{5pt}\begin{tabular}{lccc}
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccc}
 \toprule
 \textbf{Labelling regime} & \textbf{Time per query} & \textbf{575 queries} & \textbf{1,522 queries (full split)} \\
 \midrule
@@ -941,7 +943,8 @@ Local teacher, single pass (UA-MACA) & $\approx 6.4$~s & $\approx 1.0$~h & $\app
 Local teacher, two permutations & 12.75~s & $\approx 2.0$~h & $\approx 5.4$~h \\
 Hosted endpoint (smoke test) & 23.96~s & $\approx 3.8$~h & $\approx 10.1$~h \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[!htbp]
